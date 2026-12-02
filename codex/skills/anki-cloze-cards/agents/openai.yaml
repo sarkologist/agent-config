@@ -1,0 +1,4 @@
+interface:
+  display_name: "Anki Cloze Cards"
+  short_description: "Design and verify Anki cloze cards"
+  default_prompt: "Use $anki-cloze-cards to create or improve Anki cloze cards."

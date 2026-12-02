@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# checkout-lease-test.sh: self-contained tests for checkout-lease.sh. Builds a throwaway repo,
+# worktree and lease directory under ${TMPDIR:-/tmp}; exits 1 if any case fails.
+# The hook runs under CHECKOUT_LEASE_TEST_SHELL (default /bin/bash, i.e. bash 3.2 on macOS).
+
+HOOK=$(cd "$(dirname "$0")" && pwd)/checkout-lease.sh
+SH=${CHECKOUT_LEASE_TEST_SHELL:-/bin/bash}
+TD=${TMPDIR:-/tmp}
+T=$(mktemp -d "${TD%/}/checkout-lease-test.XXXXXX") || exit 2
+export CHECKOUT_LEASE_DIR=$T/leases CHECKOUT_LEASE_TTL=1200
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+
+q() { "$@" >/dev/null 2>&1; }
+R="$T/my repo" WT=$T/wt N=$T/plain
+mkdir -p "$R" "$N"
+q git init -b main "$R"
+echo a > "$R/a.txt"
+q git -C "$R" add a.txt
+q git -C "$R" commit -m init
+q git -C "$R" worktree add -b feat "$WT"
+
+PASS=0 FAIL=0
+# run <allow|deny> <desc> <json>
+run() {
+  local out ok=0
+  out=$(printf '%s' "$3" | "$SH" "$HOOK"); local rc=$?
+  if [ $rc = 0 ]; then
+    case $1:$out in allow:) ok=1 ;; deny:*'"permissionDecision":"deny"'*) ok=1 ;; esac
+  fi
+  if [ $ok = 1 ]; then PASS=$((PASS+1)); echo "PASS $1 $2"
+  else FAIL=$((FAIL+1)); echo "FAIL $1 $2"; echo "     rc=$rc out=$out"; fi
+}
+ed() {  # ed SESSION TOOL CWD FILE
+  jq -nc --arg s "$1" --arg t "$2" --arg c "$3" --arg f "$4" \
+    '{hook_event_name:"PreToolUse",session_id:$s,tool_name:$t,cwd:$c,tool_input:{file_path:$f}}'
+}
+sh_() {  # sh_ SESSION CWD COMMAND
+  jq -nc --arg s "$1" --arg c "$2" --arg x "$3" \
+    '{hook_event_name:"PreToolUse",session_id:$s,tool_name:"Bash",cwd:$c,tool_input:{command:$x}}'
+}
+end_() { jq -nc --arg s "$1" '{hook_event_name:"SessionEnd",session_id:$s,reason:"other"}'; }
+lease_of() {  # lease_of CHECKOUT -> its lease directory (keyed by git's own toplevel spelling)
+  local top f
+  top=$(git -C "$1" rev-parse --show-toplevel)
+  for f in "$CHECKOUT_LEASE_DIR"/*/path; do [ "$(cat "$f")" = "$top" ] && { dirname "$f"; return; }; done
+}
+
+echo "== edits"
+run allow "A edits the repo" "$(ed A Edit "$R" "$R/a.txt")"
+[ -f "$(lease_of "$R")/A" ] && { PASS=$((PASS+1)); echo "PASS lease recorded for A"; } || { FAIL=$((FAIL+1)); echo "FAIL lease recorded for A"; }
+run allow "A edits again" "$(ed A Write "$R" "$R/b.txt")"
+run deny  "B edits the repo while A is fresh" "$(ed B Edit "$R" "$R/a.txt")"
+run deny  "B writes a new file in a new subdirectory" "$(ed B Write "$R" "$R/new/dir/c.md")"
+run deny  "B uses a relative path" "$(ed B MultiEdit "$R" "a.txt")"
+run deny  "B edits a notebook" "$(jq -nc --arg c "$R" '{hook_event_name:"PreToolUse",session_id:"B",tool_name:"NotebookEdit",cwd:$c,tool_input:{notebook_path:"n.ipynb"}}')"
+run allow "B edits in a worktree of the same repo" "$(ed B Edit "$WT" "$WT/a.txt")"
+run deny  "A is now refused in B's worktree" "$(ed A Edit "$WT" "$WT/a.txt")"
+run allow "B edits a file outside any repo" "$(ed B Write "$N" "$N/x.txt")"
+run allow "B reads (Read is not checked)" "$(jq -nc --arg c "$R" --arg f "$R/a.txt" '{hook_event_name:"PreToolUse",session_id:"B",tool_name:"Read",cwd:$c,tool_input:{file_path:$f}}')"
+
+echo "== shell"
+run deny  "B commits in the repo" "$(sh_ B "$R" 'git commit -m x')"
+run deny  "B stages from elsewhere with -C" "$(sh_ B / "git -C \"$R\" add a.txt")"
+run deny  "B cds then commits" "$(sh_ B / "cd '$R' && git commit -m x")"
+run deny  "B commits with options first" "$(sh_ B "$R" 'git -c core.editor=true commit -m x')"
+run deny  "B commits in a multi-line command" "$(sh_ B "$R" 'echo hi
+git commit -m x')"
+run allow "B runs git status" "$(sh_ B "$R" 'git status')"
+run allow "B greps the log for commit" "$(sh_ B "$R" 'git log --grep=commit')"
+run allow "B commits in its worktree" "$(sh_ B "$WT" 'git commit -m x')"
+run allow "B runs a non-git command" "$(sh_ B "$R" 'ls -la')"
+
+echo "== expiry and release"
+printf '%s\n' $(( $(date +%s) - 1300 )) > "$(lease_of "$R")/A"
+run allow "B edits once A's record is older than the TTL" "$(ed B Edit "$R" "$R/a.txt")"
+run deny  "A is now refused in the repo (B holds it)" "$(ed A Edit "$R" "$R/a.txt")"
+run allow "SessionEnd for B" "$(end_ B)"
+[ ! -e "$(lease_of "$R")/B" ] && [ ! -e "$(lease_of "$WT")/B" ] && { PASS=$((PASS+1)); echo "PASS B's records removed"; } || { FAIL=$((FAIL+1)); echo "FAIL B's records removed"; }
+run allow "A edits the repo after B ended" "$(ed A Edit "$R" "$R/a.txt")"
+
+echo "== robustness"
+run allow "bad JSON" 'not json'
+run allow "no session id" "$(jq -nc --arg c "$R" --arg f "$R/a.txt" '{hook_event_name:"PreToolUse",tool_name:"Edit",cwd:$c,tool_input:{file_path:$f}}')"
+run allow "odd session id" "$(ed '../x' Edit "$R" "$R/a.txt")"
+run allow "SessionEnd for an unknown session" "$(end_ Z)"
+
+echo "== $PASS passed, $FAIL failed"
+rm -rf "$T"
+[ $FAIL = 0 ]

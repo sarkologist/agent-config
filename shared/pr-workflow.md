@@ -1,0 +1,3 @@
+- Work on a feature branch, in a git worktree if the tree holds edits you did not make; never commit to the default branch.
+- Land every change through a pull request; leave merging to the user unless the repository says otherwise.
+- Before handing back, get a review from an independent agent, unless the repository exempts the change: a fresh, read-only session with no implementation context, pointed at the change and at what is risky in it. Verify each finding against the code, fix what holds (with a test) or record why not, report the outcome in the PR, and re-review after fixes. The repository names the reviewer command and any round limit.

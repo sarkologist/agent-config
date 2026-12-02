@@ -1,0 +1,6 @@
+# git-policy rule 4: <repo path><TAB><glob>, glob relative to the repo; ** matches across /.
+# A glob starting with ! excludes paths for that repo. ~ allowed; blank and # lines ignored.
+# Copy to git-policy.immutable (not tracked).
+~/notes	raw/**
+~/notes	!raw/my-own-drafts/**
+~/research	sources/**

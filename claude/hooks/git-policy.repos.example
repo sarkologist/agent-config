@@ -1,0 +1,7 @@
+# git-policy rules 1-2 allowlist: public repos, where a push publishes. One repo path per line
+# (absolute, ~ allowed). Rule 1 blocks committing to or pushing the default branch, and gh pr merge.
+# Rule 2 blocks every push until the user adds a TAB and `push` after the path: their consent to
+# publish non-default branches from that repo. Only the user adds or removes that flag.
+# Blank lines and lines starting with # are ignored. Copy to git-policy.repos (not tracked).
+~/code/some-public-repo
+~/code/another-public-repo	push

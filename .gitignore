@@ -1,0 +1,8 @@
+# Codex appends every "always allow" approval here; a log of clicks, not policy.
+codex/rules/default.rules
+# Machine-specific: they name this machine's folders. Each has a tracked *.example.
+claude/hooks/git-policy.repos
+claude/hooks/git-policy.immutable
+shared/targets
+codex/hooks.json
+reference/claude-settings.json

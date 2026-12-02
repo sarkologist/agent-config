@@ -1,0 +1,13 @@
+# git-policy second layer (hook: ~/.claude/hooks/git-policy.sh), for Codex, which does not run the
+# hook. Codex reads every *.rules file here and the most restrictive decision wins, so these override
+# the ["git","add"] / ["git","commit"] approvals Codex records in default.rules (untracked).
+# git push is left to the hook, which blocks only destructive pushes and pushes to public repos.
+prefix_rule(pattern=["git", "add", "-A"], decision="forbidden")
+prefix_rule(pattern=["git", "add", "--all"], decision="forbidden")
+prefix_rule(pattern=["git", "add", "."], decision="forbidden")
+prefix_rule(pattern=["git", "commit", "-a"], decision="forbidden")
+prefix_rule(pattern=["git", "commit", "-am"], decision="forbidden")
+prefix_rule(pattern=["git", "push", "--force"], decision="forbidden")
+prefix_rule(pattern=["git", "push", "-f"], decision="forbidden")
+prefix_rule(pattern=["git", "clean", "-fd"], decision="forbidden")
+prefix_rule(pattern=["git", "branch", "-D"], decision="forbidden")

@@ -1,0 +1,13 @@
+@~/.codex/AGENTS.md
+
+- If you are Fable 5.1, delegate substantial implementation work (writing/editing code beyond a few small edits) to subagents with `model: "opus"` (Opus 5.5). Small edits, design, planning, and review stay on Fable.
+- When I ask for a new session, call `start_session` with `initiation: "offer"` (the card with Options / Do it here / Start) so I pick the options, not `"user_asked"`, unless I say otherwise (e.g. "just start it").
+
+## Usage budget (pace)
+Concurrent sessions share one plan budget, tracked by `pace` (`pace --help`). Before any eval, benchmark, bulk or fan-out run (many subagents, workflows, repeated `claude -p`), book budget: `pace reserve <job> <pct-of-5h-window> --note "<what, how many samples>"`. Ordinary interactive work needs no booking.
+- No past data for this kind of job: reserve a small pilot (2–5%), run ~5% of the samples, check `pace status`, extrapolate, then `pace topup <job> <pct>`.
+- DENIED: shrink the job to what's free (fewer samples, cheaper model, lower effort) or stop and tell me when the window resets. Never work around it.
+- Headless runs for the job: prefix them with `PACE_JOB=<job>` so their spend counts against it.
+- A tool call denied with "pace:": follow the reason (top up, or save progress and stop).
+- When done: `pace release <job>`, so the unused part is freed and the actual cost is kept for future estimates.
+- When pace says the reading is stale (desktop app): call `get_usage` and run `pace record --five-hour <pct> --five-hour-reset <resetsAt> --seven-day <pct> --seven-day-reset <resetsAt>`.

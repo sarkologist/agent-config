@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# checkout-lease.sh: hook that keeps two agent sessions from working in the same git checkout.
+#
+# PreToolUse (Edit|Write|MultiEdit|NotebookEdit, and Bash running `git add` or `git commit`):
+#   finds the checkout (git toplevel; every worktree is its own checkout) the tool would change.
+#   If another session changed that checkout within the last $CHECKOUT_LEASE_TTL seconds
+#   (default 1200), deny and name it; otherwise record "this session, now" for the checkout.
+#   Registering is implicit: a session holds a checkout simply by editing in it.
+# SessionEnd: drops every record of the ending session.
+#
+# Sees only what these tools touch: files written by other shell commands are not seen, and a
+# session that edits only through the shell registers at its first `git add` or `git commit`.
+# Codex runs this only if its hook is trusted there. Edits made outside agents (an editor,
+# Obsidian) never register; the instructions handle those.
+#
+# State: $CHECKOUT_LEASE_DIR (default ~/.claude/state/checkout-leases)/<checkout hash>/
+#   path       the checkout's toplevel
+#   <session>  epoch seconds of that session's last change there
+# Clearing a record by hand (rm) is for the user, after checking that session has finished.
+#
+# Input: hook JSON on stdin. Output: one deny JSON line, or nothing. Always exits 0; internal
+# errors (bad JSON, missing jq/git) allow silently.
+
+LEASE_DIR=${CHECKOUT_LEASE_DIR:-$HOME/.claude/state/checkout-leases}
+TTL=${CHECKOUT_LEASE_TTL:-1200}
+
+command -v jq >/dev/null 2>&1 || exit 0
+command -v git >/dev/null 2>&1 || exit 0
+
+data=$(jq -r '
+  def s: if type == "string" then . elif type == "array" then map(tostring) | join(" ") elif . == null then "" else tostring end;
+  (.tool_input | if type == "object" then . else {} end) as $ti
+  | @sh "EVENT=\(.hook_event_name | s) SID=\(.session_id | s) TOOL=\(.tool_name | s) HCWD=\(.cwd | s) FPATH=\(($ti.file_path // $ti.notebook_path) | s) CMD=\(($ti.command // $ti.cmd) | s)"
+' 2>/dev/null) || exit 0
+[ -n "$data" ] || exit 0
+EVENT= SID= TOOL= HCWD= FPATH= CMD=
+eval "$data"
+
+case $SID in ''|*[!A-Za-z0-9_.-]*) exit 0 ;; esac
+
+if [ "$EVENT" = SessionEnd ]; then
+  for f in "$LEASE_DIR"/*/"$SID"; do [ -f "$f" ] && rm -f "$f"; done
+  exit 0
+fi
+
+# abs PATH -> absolute (relative to the hook's cwd), ~ expanded
+abs() {
+  case $1 in
+    '~') echo "$HOME" ;; '~/'*) echo "$HOME/${1#\~/}" ;;
+    /*) echo "$1" ;; *) echo "${HCWD:-$PWD}/$1" ;;
+  esac
+}
+
+# toplevel DIR -> checkout toplevel of the nearest existing directory, or nothing
+toplevel() {
+  local d=$1
+  while [ ! -d "$d" ] && [ "$d" != / ] && [ -n "$d" ]; do d=$(dirname "$d"); done
+  git -C "$d" rev-parse --show-toplevel 2>/dev/null
+}
+
+target=
+case $TOOL in
+  Edit|Write|MultiEdit|NotebookEdit)
+    [ -n "$FPATH" ] || exit 0
+    p=$(abs "$FPATH")
+    target=$(toplevel "$(dirname "$p")") ;;
+  Bash|shell|local_shell|exec_command)
+    # Only a git add/commit counts. Its directory: the first `git -C DIR`, else a leading
+    # `cd DIR &&`, else the hook's cwd. Quotes around DIR are stripped; anything subtler is missed.
+    re_git='(^|[^A-Za-z0-9_])git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+(add|commit)($|[[:space:]])'
+    re_c="git[[:space:]]+-C[[:space:]]+(\"[^\"]+\"|'[^']+'|[^[:space:]]+)"
+    re_cd="^[[:space:]]*cd[[:space:]]+(\"[^\"]+\"|'[^']+'|[^[:space:];&]+)[[:space:]]*&&"
+    flat=$(printf '%s' "$CMD" | sed -E "s/\"[^\"]*\"/Q/g; s/'[^']*'/Q/g")   # quoted text -> Q
+    [[ $flat =~ $re_git ]] || exit 0
+    d=${HCWD:-$PWD}
+    if [[ $CMD =~ $re_c ]]; then d=${BASH_REMATCH[1]}
+    elif [[ $CMD =~ $re_cd ]]; then d=${BASH_REMATCH[1]}
+    fi
+    d=${d#[\"\']}; d=${d%[\"\']}
+    target=$(toplevel "$(abs "$d")") ;;
+  *) exit 0 ;;
+esac
+[ -n "$target" ] || exit 0
+
+key=$(printf '%s' "$target" | shasum 2>/dev/null | cut -c1-16)
+[ -n "$key" ] || exit 0
+dir=$LEASE_DIR/$key
+now=$(date +%s)
+
+for f in "$dir"/*; do
+  [ -f "$f" ] || continue
+  other=${f##*/}
+  case $other in path|"$SID") continue ;; esac
+  t=$(cat "$f" 2>/dev/null)
+  case $t in ''|*[!0-9]*) continue ;; esac
+  age=$((now - t))
+  if [ "$age" -lt "$TTL" ]; then
+    mins=$((age / 60))
+    repo=$(basename "$target")
+    jq -nc --arg r "checkout-lease: session $other changed $target $mins min ago and may still be working there. Move your work to a git worktree under ~/worktrees/$repo/ (git -C \"$target\" worktree add \"\$HOME/worktrees/$repo/<branch>\" -b <branch>) and continue there. If that session has finished, ask the user to clear its record ($f)." \
+      '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
+    exit 0
+  fi
+done
+
+mkdir -p "$dir" 2>/dev/null || exit 0
+[ -f "$dir/path" ] || printf '%s\n' "$target" > "$dir/path"
+printf '%s\n' "$now" > "$dir/.tmp.$SID.$$" && mv -f "$dir/.tmp.$SID.$$" "$dir/$SID"
+exit 0

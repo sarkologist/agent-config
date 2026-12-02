@@ -1,0 +1,5 @@
+# Where each shared block must appear verbatim: <dir><TAB><git ref, or - for the working tree><TAB><blocks>
+# ~ allowed. Each block sits between <!-- shared:NAME --> and <!-- /shared:NAME --> in <dir>/AGENTS.md.
+# Copy to shared/targets (not tracked).
+~/code/agent-config/codex	-	git-basics
+~/code/some-repo	origin/main	git-basics pr-workflow

@@ -1,0 +1,276 @@
+#!/usr/bin/env bash
+# git-policy-test.sh [WORKDIR]: self-contained tests for git-policy.sh.
+# Builds throwaway repos under WORKDIR (default ${TMPDIR:-/tmp}/git-policy-test.$$) and
+# feeds hand-built hook JSON to the script. Exits 1 if any case fails.
+# The hook runs under GIT_POLICY_TEST_SHELL (default /bin/bash, i.e. bash 3.2 on macOS).
+
+HOOK=$(cd "$(dirname "$0")" && pwd)/git-policy.sh
+SH=${GIT_POLICY_TEST_SHELL:-/bin/bash}
+TD=${TMPDIR:-/tmp}
+T=${1:-${TD%/}/git-policy-test.$$}
+T=${T%/}
+[ -e "$T" ] && { echo "refusing to reuse existing $T" >&2; exit 2; }
+
+unset CLAUDE_CODE_REMOTE CLAUDE_CODE_CLOUD_SESSION_ID GIT_POLICY_CLOUD
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+
+set -e
+mkdir -p "$T"
+q() { "$@" >/dev/null 2>&1; }
+q git init --bare -b main "$T/origin.git"
+q git clone "$T/origin.git" "$T/repo"
+q git -C "$T/repo" symbolic-ref HEAD refs/heads/main
+echo a > "$T/repo/a.txt"
+q git -C "$T/repo" add a.txt
+q git -C "$T/repo" commit -m init
+q git -C "$T/repo" push -u origin main
+q git -C "$T/repo" remote set-head origin main
+q git -C "$T/repo" worktree add -b feat "$T/repo-wt"
+q git -C "$T/repo" worktree add -f "$T/repo space" main
+q git init -b master "$T/other"
+q git -C "$T/other" commit --allow-empty -m init
+q git init -b main "$T/free"
+echo a > "$T/free/f.txt"
+q git -C "$T/free" add f.txt
+q git -C "$T/free" commit -m init
+q git -C "$T/free" commit --allow-empty -m second
+q git -C "$T/free" branch topic
+q git -C "$T/free" tag v1
+q git init -b main "$T/vault"
+mkdir -p "$T/vault/raw/my survey paper" "$T/vault/wiki"
+echo x > "$T/vault/raw/a.md"
+set +e
+
+[ "$(git -C "$T/repo" symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/main ] || { echo "setup: origin/HEAD not set" >&2; exit 2; }
+
+export GIT_POLICY_REPOS=$T/git-policy.repos GIT_POLICY_IMMUTABLE=$T/git-policy.immutable
+printf '# test allowlist\n%s\n\n%s\n' "$T/repo" "$T/other" > "$GIT_POLICY_REPOS"
+printf '# test immutable\n%s\t%s\n%s\t%s\n' "$T/vault" 'raw/**' "$T/vault" '!raw/my survey paper/**' > "$GIT_POLICY_IMMUTABLE"
+
+PASS=0 FAIL=0
+# run_case <deny|allow> <rule or ""> <tool_name> <cwd> <tool_input json>
+run_case() {
+  local expect=$1 rule=$2 tool=$3 cwd=$4 ti=$5 json out rc ok=0 desc
+  desc="$expect${rule:+ $rule} $tool @${cwd#$T/}: $(printf '%s' "$ti" | jq -r '.command // .file_path // .patch // tostring' 2>/dev/null | tr '\n' ' ' | sed "s|$T/||g")"
+  json=$(jq -nc --arg t "$tool" --arg c "$cwd" --argjson ti "$ti" '{session_id:"test",hook_event_name:"PreToolUse",tool_name:$t,cwd:$c,tool_input:$ti}')
+  out=$(printf '%s' "$json" | "$SH" "$HOOK"); rc=$?
+  if [ $rc -eq 0 ]; then
+    if [ "$expect" = allow ]; then
+      [ -z "$out" ] && ok=1
+    else
+      case $out in *'permissionDecision":"deny"'*"rule $rule "*) ok=1 ;; esac
+    fi
+  fi
+  if [ $ok = 1 ]; then PASS=$((PASS+1)); echo "PASS $desc"
+  else FAIL=$((FAIL+1)); echo "FAIL $desc"; echo "     rc=$rc out=$out"; fi
+}
+raw_case() {  # raw_case <desc> <stdin>: must allow silently
+  local out rc
+  out=$(printf '%s' "$2" | "$SH" "$HOOK"); rc=$?
+  if [ $rc -eq 0 ] && [ -z "$out" ]; then PASS=$((PASS+1)); echo "PASS allow $1"
+  else FAIL=$((FAIL+1)); echo "FAIL allow $1"; echo "     rc=$rc out=$out"; fi
+}
+sh_() { jq -nc --arg c "$1" '{command:$c}'; }
+fp() { jq -nc --arg p "$1" '{file_path:$p}'; }
+pt() { jq -nc --arg p "$1" '{command:$p}'; }
+
+R=$T/repo WT=$T/repo-wt SP="$T/repo space" O=$T/other F=$T/free V=$T/vault
+
+echo "== rule 1 default-branch"
+run_case deny 1 Bash "$R" "$(sh_ 'git commit -m x')"
+run_case allow "" Bash "$WT" "$(sh_ 'git commit -m x')"
+run_case deny 1 Bash / "$(sh_ "git -C $R commit -m x")"
+run_case deny 1 Bash / "$(sh_ "cd $R && git commit -m x")"
+run_case deny 1 Bash / "$(sh_ "cd \"$SP\" && git commit -m x")"
+run_case deny 1 Bash "$WT" "$(sh_ 'git push origin feat:main')"
+run_case deny 1 Bash "$WT" "$(sh_ 'git push origin HEAD:refs/heads/main')"
+run_case deny 1 Bash "$WT" "$(sh_ 'git push -u origin +main')"
+run_case deny 1 Bash "$WT" "$(sh_ 'git push --all origin')"
+run_case deny 1 Bash "$O" "$(sh_ 'git commit -m x')"
+run_case deny 1 Bash "$O" "$(sh_ 'git push origin master')"
+run_case deny 1 Bash "$R" "$(jq -nc '{command:["bash","-lc","git commit -m x"]}')"
+run_case deny 1 Bash "$R" "$(sh_ 'git commit -m "$(cat <<'"'"'EOF'"'"'
+Fix "quoted" thing; see (notes)
+EOF
+)"')"
+git -C "$O" switch -q -c topic
+run_case allow "" Bash "$O" "$(sh_ 'git commit -m x')"
+run_case allow "" Bash "$F" "$(sh_ 'git commit -m x')"
+run_case allow "" Bash "$R" "$(sh_ 'git status')"
+run_case allow "" Bash "$R" "$(sh_ 'echo git commit -m x # just text')"
+run_case allow "" Bash "$R" "$(sh_ 'git log --grep "git commit"')"
+
+echo "== rule 2 push-consent"
+run_case deny 2 Bash "$WT" "$(sh_ 'git push origin feat')"
+run_case deny 2 Bash "$WT" "$(sh_ 'git push')"
+touch "$R/.allow-push"
+run_case deny 2 Bash "$WT" "$(sh_ 'git push origin feat')"
+rm -f "$R/.allow-push"
+printf '# test allowlist\n%s\tpush\n\n%s\n' "$T/repo" "$T/other" > "$GIT_POLICY_REPOS"
+run_case allow "" Bash "$WT" "$(sh_ 'git push origin feat')"
+run_case allow "" Bash "$R" "$(sh_ 'git push -u origin feat')"
+run_case deny 1 Bash "$WT" "$(sh_ 'git push origin feat:main')"
+run_case deny 1 Bash "$WT" "$(sh_ 'git push --all origin')"
+run_case deny 2 Bash "$O" "$(sh_ 'git push origin topic')"
+printf '%s\tpushy\n' "$T/repo" > "$GIT_POLICY_REPOS"
+run_case deny 2 Bash "$WT" "$(sh_ 'git push origin feat')"
+printf '# test allowlist\n%s\n\n%s\n' "$T/repo" "$T/other" > "$GIT_POLICY_REPOS"
+GIT_POLICY_CLOUD=1 run_case allow "" Bash "$WT" "$(sh_ 'git push origin feat')"
+CLAUDE_CODE_REMOTE=true run_case allow "" Bash "$WT" "$(sh_ 'git push origin feat')"
+GIT_POLICY_CLOUD=1 run_case deny 1 Bash "$WT" "$(sh_ 'git push origin feat:main')"
+run_case allow "" Bash "$F" "$(sh_ 'git push origin main')"
+run_case allow "" Bash "$F" "$(sh_ 'git push -u origin topic')"
+run_case allow "" Bash "$F" "$(sh_ 'gh pr create --fill && gh pr merge --squash')"
+run_case deny 1 Bash "$WT" "$(sh_ 'gh pr merge 12 --squash')"
+run_case allow "" Bash "$WT" "$(sh_ 'gh pr merge 12 -R someone/else')"
+
+echo "== rule 3 blanket-staging"
+run_case deny 3 Bash "$WT" "$(sh_ 'git add -A')"
+run_case deny 3 Bash "$WT" "$(sh_ 'git add .')"
+run_case deny 3 Bash "$WT" "$(sh_ 'git add --all')"
+run_case deny 3 Bash "$WT" "$(sh_ 'git add -Av')"
+run_case deny 3 Bash "$WT" "$(sh_ 'git add -- .')"
+run_case deny 3 Bash "$WT" "$(sh_ 'git commit -a -m x')"
+run_case deny 3 Bash "$WT" "$(sh_ 'git commit -am x')"
+run_case deny 3 Bash "$WT" "$(sh_ 'git commit -qam x')"
+run_case deny 3 Bash / "$(sh_ "git -C $WT commit -av")"
+run_case deny 3 Bash "$F" "$(sh_ 'git commit --all -m x')"
+run_case deny 3 Bash /nonexistent "$(sh_ 'git add -A')"
+run_case allow "" Bash "$WT" "$(sh_ 'git add path/file')"
+run_case allow "" Bash "$WT" "$(sh_ 'git add -p file')"
+run_case allow "" Bash "$WT" "$(sh_ 'git commit -m x')"
+run_case allow "" Bash "$WT" "$(sh_ 'git commit --amend -m x')"
+run_case allow "" Bash "$WT" "$(sh_ 'git commit -m "-a"')"
+run_case allow "" Bash "$WT" "$(sh_ 'git commit -mfoo --author="A <a@a>" --allow-empty')"
+
+echo "== rule 4 immutable-dir"
+run_case deny 4 Edit "$V" "$(fp "$V/raw/paper.pdf")"
+run_case deny 4 Write "$V" "$(fp "$V/raw/sub/new.md")"
+run_case allow "" Edit "$V" "$(fp "$V/raw/my survey paper/main.tex")"
+run_case allow "" Write "$V" "$(fp "$V/wiki/page.md")"
+run_case deny 4 Edit "$V" "$(fp 'raw/x.md')"
+run_case deny 4 Edit "$V/wiki" "$(fp '../raw/x.md')"
+run_case deny 4 Bash "$V" "$(sh_ 'echo hi > raw/x.md')"
+run_case deny 4 Bash "$V" "$(sh_ 'echo hi >> "raw/my file.md"')"
+run_case deny 4 Bash "$V" "$(sh_ 'echo hi 2>raw/err.log')"
+run_case deny 4 Bash "$V" "$(sh_ 'cd raw && echo hi > x.md')"
+run_case deny 4 Bash "$V" "$(sh_ 'tee raw/x.md')"
+run_case deny 4 Bash "$V" "$(sh_ 'mv raw/a.md wiki/')"
+run_case deny 4 Bash "$V" "$(sh_ 'cp wiki/a.md raw/b.md')"
+run_case allow "" Bash "$V" "$(sh_ 'cp raw/a.md wiki/')"
+run_case deny 4 Bash "$V" "$(sh_ 'rm -rf raw')"
+run_case deny 4 Bash "$V" "$(sh_ 'rm raw/a.md')"
+run_case deny 4 Bash "$V" "$(sh_ "sed -i '' 's/a/b/' raw/a.md")"
+run_case deny 4 Bash "$V" "$(sh_ "perl -pi -e 's/a/b/' raw/a.md")"
+run_case allow "" Bash "$V" "$(sh_ "sed 's/a/b/' raw/a.md")"
+run_case deny 4 Bash "$V" "$(sh_ 'touch raw/new')"
+run_case allow "" Bash "$V" "$(sh_ 'cat raw/a.md')"
+run_case allow "" Bash "$V" "$(sh_ 'echo hi > wiki/x.md')"
+run_case allow "" Bash "$V" "$(sh_ "touch 'raw/my survey paper/notes.md'")"
+run_case deny 4 Bash "$V" "$(sh_ 'dd if=/dev/zero of=raw/z bs=1 count=1')"
+run_case deny 4 apply_patch "$V" "$(pt '*** Begin Patch
+*** Update File: raw/a.md
+@@
+-x
++y
+*** End Patch')"
+run_case allow "" apply_patch "$V" "$(pt '*** Begin Patch
+*** Add File: wiki/new.md
++hello
+*** End Patch')"
+run_case deny 4 apply_patch "$V" "$(pt '*** Begin Patch
+*** Update File: wiki/a.md
+*** Move to: raw/a.md
+*** End Patch')"
+run_case deny 4 Bash "$V" "$(sh_ 'git rm raw/a.md')"
+run_case deny 4 Bash "$V" "$(sh_ 'bash -c "echo x > raw/y.md"')"
+run_case allow "" Bash "$V" "$(sh_ 'cat > wiki/n.md <<EOF
+rm raw/a.md
+EOF')"
+
+echo "== rule 5 destructive"
+run_case deny 5 Bash "$F" "$(sh_ 'git push --force origin main')"
+run_case deny 5 Bash "$F" "$(sh_ 'git push -fu origin main')"
+run_case deny 5 Bash "$F" "$(sh_ 'git push --force-with-lease')"
+run_case deny 5 Bash "$F" "$(sh_ 'git push origin +topic')"
+run_case deny 5 Bash "$F" "$(sh_ 'git push origin --delete topic')"
+run_case deny 5 Bash "$F" "$(sh_ 'git push origin :topic')"
+run_case deny 5 Bash "$F" "$(sh_ 'git push --mirror backup')"
+run_case allow "" Bash "$F" "$(sh_ 'git push -o ci.skip origin topic')"
+run_case deny 5 Bash "$F" "$(sh_ 'git clean -fd')"
+run_case deny 5 Bash "$F" "$(sh_ 'git clean --force -x')"
+run_case allow "" Bash "$F" "$(sh_ 'git clean -nd')"
+run_case allow "" Bash "$F" "$(sh_ 'git clean -dn')"
+run_case allow "" Bash "$F" "$(sh_ 'git clean -fdn')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D topic')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch --delete --force topic')"
+run_case allow "" Bash "$F" "$(sh_ 'git branch -d topic')"
+run_case deny 5 Bash "$F" "$(sh_ 'git stash drop')"
+run_case deny 5 Bash "$F" "$(sh_ 'git stash clear')"
+run_case allow "" Bash "$F" "$(sh_ 'git stash pop')"
+run_case deny 5 Bash "$F" "$(sh_ 'git filter-branch --tree-filter x HEAD')"
+run_case deny 5 Bash "$F" "$(sh_ 'git reflog expire --expire=now --all')"
+run_case deny 5 Bash "$F" "$(sh_ 'git gc --prune=now')"
+run_case deny 5 Bash "$F" "$(sh_ 'git worktree remove --force ../x')"
+run_case allow "" Bash "$F" "$(sh_ 'git worktree remove ../x')"
+# one --force on a clean worktree loses nothing (git demands it whenever submodules exist)
+run_case allow "" Bash "$T/repo" "$(sh_ 'git worktree remove --force ../repo-wt')"
+run_case allow "" Bash "$F" "$(sh_ "git worktree remove -f '$T/repo-wt'")"
+run_case deny 5 Bash "$T/repo" "$(sh_ 'git worktree remove -f -f ../repo-wt')"
+echo u > "$T/repo-wt/untracked.txt"
+run_case deny 5 Bash "$T/repo" "$(sh_ 'git worktree remove --force ../repo-wt')"
+rm "$T/repo-wt/untracked.txt"
+# clean tree: discarding is harmless
+run_case allow "" Bash "$F" "$(sh_ 'git reset --hard HEAD~1')"
+run_case allow "" Bash "$F" "$(sh_ 'git checkout -- f.txt')"
+run_case allow "" Bash "$F" "$(sh_ 'git restore f.txt')"
+echo changed > "$F/f.txt"
+run_case deny 5 Bash "$F" "$(sh_ 'git reset --hard')"
+run_case allow "" Bash "$F" "$(sh_ 'git reset --soft HEAD~1')"
+run_case deny 5 Bash "$F" "$(sh_ 'git checkout -- f.txt')"
+run_case deny 5 Bash "$F" "$(sh_ 'git checkout f.txt')"
+run_case deny 5 Bash "$F" "$(sh_ 'git checkout .')"
+run_case deny 5 Bash "$F" "$(sh_ 'git checkout -f topic')"
+run_case deny 5 Bash "$F" "$(sh_ 'git checkout topic f.txt')"
+run_case allow "" Bash "$F" "$(sh_ 'git checkout topic')"
+run_case allow "" Bash "$F" "$(sh_ 'git checkout -b newbranch')"
+run_case deny 5 Bash "$F" "$(sh_ 'git restore f.txt')"
+run_case deny 5 Bash "$F" "$(sh_ 'git restore -SW f.txt')"
+run_case allow "" Bash "$F" "$(sh_ 'git restore --staged f.txt')"
+run_case deny 5 Bash "$F" "$(sh_ 'git switch --discard-changes topic')"
+run_case allow "" Bash "$F" "$(sh_ 'git switch topic')"
+run_case deny 5 Bash / "$(sh_ "cd $F && git reset --hard")"
+git -C "$F" checkout -q -- f.txt
+
+echo "== rule 6 outward"
+run_case deny 6 Bash "$F" "$(sh_ 'git remote add other https://example.com/x.git')"
+run_case deny 6 Bash "$F" "$(sh_ 'git remote set-url origin https://example.com/x.git')"
+run_case allow "" Bash "$F" "$(sh_ 'git remote -v')"
+run_case deny 6 Bash "$F" "$(sh_ 'gh repo edit --visibility public')"
+run_case deny 6 Bash "$F" "$(sh_ 'gh repo delete me/x --yes')"
+run_case deny 6 Bash "$F" "$(sh_ 'gh repo create x --public')"
+run_case allow "" Bash "$F" "$(sh_ 'gh repo create x --private')"
+run_case deny 6 Bash "$F" "$(sh_ 'gh release create v1 --notes "x"')"
+run_case deny 6 Bash "$F" "$(sh_ 'gh -R me/x release delete v1')"
+run_case deny 6 Bash "$F" "$(sh_ 'gh workflow run deploy.yml')"
+run_case allow "" Bash "$F" "$(sh_ 'gh pr view 3 && gh pr list')"
+run_case allow "" Bash "$F" "$(sh_ 'git push origin v1 && git push --tags')"
+mkdir -p "$F/.github/workflows"; printf 'on:\n  push:\n    tags:\n      - "*"\n' > "$F/.github/workflows/release.yml"
+run_case deny 6 Bash "$F" "$(sh_ 'git push --tags')"
+run_case deny 6 Bash "$F" "$(sh_ 'git push origin refs/tags/v1')"
+run_case deny 6 Bash "$F" "$(sh_ 'git push --follow-tags origin main')"
+run_case deny 6 Bash "$F" "$(sh_ 'git push origin v1')"
+run_case allow "" Bash "$F" "$(sh_ 'git push origin topic')"
+
+echo "== robustness"
+raw_case "empty stdin" ''
+raw_case "non-JSON stdin" 'not json {'
+raw_case "JSON array" '[1,2]'
+run_case allow "" Read "$V" "$(fp "$V/raw/a.md")"
+run_case allow "" Bash /nonexistent/dir "$(sh_ 'git commit -m x && git push origin main')"
+
+echo "== $PASS passed, $FAIL failed (workdir $T)"
+[ $FAIL -eq 0 ] || exit 1
+rm -rf "$T"
+exit 0
