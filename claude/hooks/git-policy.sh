@@ -5,7 +5,8 @@
 #   rule 3 blanket-staging: git add -A/--all/./:/ and git commit -a/--all, in any repo
 #   rule 4 immutable-dir:   Edit/Write/apply_patch/shell writes to paths under immutable globs
 #   rule 5 destructive:     git commands that destroy what git cannot restore, in any repo: force/delete/
-#                           mirror/prune pushes; reset --hard, checkout/restore of paths, switch -f over
+#                           mirror/prune pushes (deleting a remote branch already merged into the remote's
+#                           default branch is allowed); reset --hard, checkout/restore of paths, switch -f over
 #                           uncommitted changes; clean -f; branch -D; stash drop/clear; worktree remove -f;
 #                           filter-branch/filter-repo; reflog expire/delete; gc --prune=now
 #   rule 6 outward:         effects beyond git or a wider audience: git remote add/set-url; tag pushes where
@@ -558,8 +559,26 @@ tag_ci() {  # tag_ci TOP -> 0 if a GitHub workflow there runs on tag pushes
 
 is_rev() { git -C "$1" rev-parse -q --verify "$2^{commit}" >/dev/null 2>&1; }
 
+# merged_remote DIR REMOTE BRANCH -> 0 if REMOTE's BRANCH, as it is on the remote now (ls-remote,
+# not the possibly stale tracking ref), is in the history of REMOTE's default branch as last
+# fetched: deleting it loses nothing. Not the default branch itself; squash or rebase merges
+# leave the branch's commits out of that history, so those still count as unmerged.
+merged_remote() {
+  local d=$1 r=$2 b=$3 def sha
+  case $r$b in *"$UNK"*|*'*'*) return 1 ;; esac
+  case $r in ''|-*) return 1 ;; esac
+  case $b in ''|-*|refs/*) return 1 ;; esac
+  def=$(git -C "$d" symbolic-ref -q "refs/remotes/$r/HEAD" 2>/dev/null) || return 1
+  [ "$def" = "refs/remotes/$r/$b" ] && return 1
+  sha=$(git -C "$d" ls-remote --heads "$r" "refs/heads/$b" 2>/dev/null) || return 1
+  case $sha in *"$NL"*) return 1 ;; esac
+  sha=${sha%%[[:space:]]*}
+  [ -n "$sha" ] || return 1
+  git -C "$d" merge-base --is-ancestor "$sha" "$def" 2>/dev/null
+}
+
 r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
-  local d=$1 t skip=0 remote=0 all=0 force=0 del=0 tags=0 src dst hit= n=0 main= cl k
+  local d=$1 t skip=0 remote=0 all=0 force=0 del=0 dflag=0 tags=0 src dst hit= n=0 main= cl k rname=
   shift
   repo_info "$d" || return
   local -a tg srcs
@@ -573,7 +592,7 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
       --all|--branches) all=1 ;;
       --mirror) all=1; force=1 ;;
       --force|--force-with-lease|--force-with-lease=*|--prune) force=1 ;;
-      --delete) del=1 ;;
+      --delete) del=1 dflag=1 ;;
       --tags|--follow-tags) tags=1 ;;
       --*) ;;
       -?*)
@@ -581,13 +600,13 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
         while [ $k -lt ${#cl} ]; do
           case ${cl:k:1} in
             f) force=1 ;;
-            d) del=1 ;;
+            d) del=1 dflag=1 ;;
             o) [ $((k+1)) -eq ${#cl} ] && skip=1; break ;;
           esac
           k=$((k+1))
         done ;;
       *)
-        if [ $remote = 0 ]; then remote=1; continue; fi
+        if [ $remote = 0 ]; then remote=1 rname=$t; continue; fi
         case $t in +*) force=1 ;; esac
         src=${t#+} dst=${t#+}
         case $dst in
@@ -604,7 +623,15 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
     esac
   done
   [ $force = 1 ] && deny 5 "git push with --force/--force-with-lease/+refspec/--mirror/--prune overwrites or removes remote history; ask the user"
-  [ $del = 1 ] && deny 5 "git push --delete/:ref deletes a remote ref; ask the user"
+  if [ $del = 1 ]; then
+    [ $n = 0 ] && deny 5 "git push --delete/:ref deletes a remote ref; ask the user"
+    for ((k = 0; k < n; k++)); do
+      [ $dflag = 1 ] || [ -z "${srcs[k]}" ] || continue
+      merged_remote "$d" "$rname" "${tg[k]}" && continue
+      deny 5 "git push --delete/:ref deletes remote ref '${tg[k]}', which is not merged into ${rname:-the remote}'s default branch (squash and rebase merges don't count; if it was just merged, git fetch first); ask the user"
+      break
+    done
+  fi
   if tag_ci "$RI_TOP"; then
     for t in "${srcs[@]}"; do
       case $t in ''|*:*|refs/*) continue ;; esac
