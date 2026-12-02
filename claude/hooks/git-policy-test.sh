@@ -197,6 +197,34 @@ run_case deny 5 Bash "$F" "$(sh_ 'git push origin +topic')"
 run_case deny 5 Bash "$F" "$(sh_ 'git push origin --delete topic')"
 run_case deny 5 Bash "$F" "$(sh_ 'git push origin :topic')"
 run_case deny 5 Bash "$F" "$(sh_ 'git push --mirror backup')"
+# deleting a remote branch: allowed once what the remote has there is in its default branch
+D=$T/del
+q git init --bare -b main "$T/del.git"
+q git clone "$T/del.git" "$D"
+q git -C "$D" commit --allow-empty -m init
+q git -C "$D" push -u origin main
+q git -C "$D" remote set-head origin main
+q git -C "$D" tag v1 && q git -C "$D" push origin v1
+q git -C "$D" branch merged-b && q git -C "$D" push origin merged-b
+q git -C "$D" switch -c open-b && q git -C "$D" commit --allow-empty -m wip && q git -C "$D" push origin open-b
+q git -C "$D" switch main
+run_case allow "" Bash "$D" "$(sh_ 'git push origin --delete merged-b')"
+run_case allow "" Bash "$D" "$(sh_ 'git push origin :merged-b')"
+run_case allow "" Bash "$D" "$(sh_ 'git push -d origin merged-b')"
+run_case allow "" Bash / "$(sh_ "git -C $D push origin --delete merged-b")"
+run_case deny 5 Bash "$D" "$(sh_ 'git push origin --delete open-b')"
+run_case deny 5 Bash "$D" "$(sh_ 'git push origin --delete merged-b open-b')"
+run_case deny 5 Bash "$D" "$(sh_ 'git push origin merged-b:main :open-b')"
+run_case deny 5 Bash "$D" "$(sh_ 'git push origin --delete nonexistent')"
+run_case deny 5 Bash "$D" "$(sh_ 'git push origin --delete main')"
+run_case deny 5 Bash "$D" "$(sh_ 'git push origin --delete v1')"
+run_case deny 5 Bash "$D" "$(sh_ 'git push origin :refs/tags/v1')"
+run_case deny 5 Bash "$D" "$(sh_ 'git push --delete')"
+run_case deny 5 Bash "$D" "$(sh_ 'git push "$R" --delete merged-b')"
+# the remote's branch moved on since the last fetch: what's there now decides
+q git clone "$T/del.git" "$T/del-other"
+q git -C "$T/del-other" switch merged-b && q git -C "$T/del-other" commit --allow-empty -m later && q git -C "$T/del-other" push origin merged-b
+run_case deny 5 Bash "$D" "$(sh_ 'git push origin --delete merged-b')"
 run_case allow "" Bash "$F" "$(sh_ 'git push -o ci.skip origin topic')"
 run_case deny 5 Bash "$F" "$(sh_ 'git clean -fd')"
 run_case deny 5 Bash "$F" "$(sh_ 'git clean --force -x')"
