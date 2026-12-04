@@ -54,6 +54,9 @@ run deny  "B edits the repo while A is fresh" "$(ed B Edit "$R" "$R/a.txt")"
 run deny  "B writes a new file in a new subdirectory" "$(ed B Write "$R" "$R/new/dir/c.md")"
 run deny  "B uses a relative path" "$(ed B MultiEdit "$R" "a.txt")"
 run deny  "B edits a notebook" "$(jq -nc --arg c "$R" '{hook_event_name:"PreToolUse",session_id:"B",tool_name:"NotebookEdit",cwd:$c,tool_input:{notebook_path:"n.ipynb"}}')"
+msg=$(ed B Edit "$R" "$R/a.txt" | "$SH" "$HOOK")
+case $msg in *'worktree add'*change_directory*'not EnterWorktree'*) PASS=$((PASS+1)); echo "PASS refusal names the worktree command, change_directory, not EnterWorktree" ;;
+  *) FAIL=$((FAIL+1)); echo "FAIL refusal names the worktree command, change_directory, not EnterWorktree"; echo "     out=$msg" ;; esac
 run allow "B edits in a worktree of the same repo" "$(ed B Edit "$WT" "$WT/a.txt")"
 run deny  "A is now refused in B's worktree" "$(ed A Edit "$WT" "$WT/a.txt")"
 run allow "B edits a file outside any repo" "$(ed B Write "$N" "$N/x.txt")"

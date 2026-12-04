@@ -6,10 +6,10 @@ under, the rules they share, and the checks that keep the setup honest.
 - **`git-policy.sh`** is a pre-action hook that blocks only what a `git revert` cannot undo: force
   pushes, deleted branches, discarded uncommitted work, blanket staging, writes to raw-source folders,
   and publishing (a push to a public repository waits for the owner's recorded consent). Everything
-  reversible is allowed, so agents are not slowed by rules that guard nothing. 150 tests.
+  reversible is allowed, so agents are not slowed by rules that guard nothing. 164 tests.
 - **`checkout-lease.sh`** keeps two agent sessions out of one checkout. A session claims a checkout
   just by editing in it; a second session is refused and sent to a git worktree. Nothing to remember,
-  so nothing to forget. 29 tests.
+  so nothing to forget. 30 tests.
 - **`shared/`** holds rule blocks that several repositories' `AGENTS.md` carry verbatim, with a drift
   check, because cloud sessions read only the repository's own file.
 - **`link.sh`** links each file into place where the reading app follows symlinks and keeps a checked
