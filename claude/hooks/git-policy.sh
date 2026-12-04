@@ -86,18 +86,19 @@ emit() {
     1) name=default-branch ;; 2) name=push-consent ;; 3) name=blanket-staging ;; 4) name=immutable-dir ;;
     5) name=destructive ;; *) name=outward ;;
   esac
-  log_denial "git-policy rule $DENY_N ($name)" "$DENY_MSG"
   jq -nc --arg r "git-policy rule $DENY_N ($name): $DENY_MSG" \
     '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
+  log_denial "git-policy rule $DENY_N ($name)" "$DENY_MSG"
   exit 0
 }
-# log_denial SUBJECT NOTE: record the refusal for feedback/interview.sh; never fails the hook
+# log_denial SUBJECT NOTE: record the refusal for feedback/interview.sh, after the decision is
+# printed, for at most 3 seconds; never changes the decision
 log_denial() {
   local f
   f=$(dirname "${BASH_SOURCE[0]}")/agent-feedback.sh
   [ -f "$f" ] || return 0
-  AGENT_FEEDBACK_SESSION=$SID AGENT_FEEDBACK_CWD=$HCWD AGENT_FEEDBACK_COMMAND=${CMD:-${FPATH:-$PATCH}} \
-    "$BASH" "$f" denial "$1" "$2" >/dev/null 2>&1 || true
+  ( AGENT_FEEDBACK_SESSION=$SID AGENT_FEEDBACK_CWD=$HCWD AGENT_FEEDBACK_COMMAND=${CMD:-${FPATH:-$PATCH}} \
+    perl -e 'alarm shift; exec @ARGV' 3 "$BASH" "$f" denial "$1" "$2" </dev/null; : ) >/dev/null 2>&1
 }
 deny() {
   if [ -z "$DENY_N" ] || [ "$1" -lt "$DENY_N" ]; then DENY_N=$1 DENY_MSG=$2; fi

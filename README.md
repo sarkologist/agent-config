@@ -6,10 +6,10 @@ under, the rules they share, and the checks that keep the setup honest.
 - **`git-policy.sh`** is a pre-action hook that blocks only what a `git revert` cannot undo: force
   pushes, deleted branches, discarded uncommitted work, blanket staging, writes to raw-source folders,
   and publishing (a push to a public repository waits for the owner's recorded consent). Everything
-  reversible is allowed, so agents are not slowed by rules that guard nothing. 164 tests.
+  reversible is allowed, so agents are not slowed by rules that guard nothing. 257 tests.
 - **`checkout-lease.sh`** keeps two agent sessions out of one checkout. A session claims a checkout
   just by editing in it; a second session is refused and sent to a git worktree. Nothing to remember,
-  so nothing to forget. 30 tests.
+  so nothing to forget. 31 tests.
 - **Agent feedback** collects what agents run into, so rules and the harness improve from what they
   hit instead of what I guess. Hooks log every refusal; agents log rules that were unclear, conflicting
   or bent, and harness gaps, with one command (`agent-feedback.sh`); a weekly task resumes a fork of
@@ -43,9 +43,9 @@ Re-test after app updates before turning a copy into a link.
 Records of who holds which checkout live in `~/.claude/state/checkout-leases/` (not tracked).
 
 `feedback/` is not linked; the weekly task runs it from the main checkout. `interview.sh` interviews
-each logged session once, through `claude --resume <id> --fork-session --no-session-persistence
---tools ""`: the fork has the session's whole context, cannot run tools, and leaves the original
-untouched and no new transcript. `interview-prompt.md` holds the questions, `weekly.md` the task's
+each logged session once, through `claude -p --resume <id> --fork-session --no-session-persistence
+--strict-mcp-config --tools ""`: the fork has the session's whole context, no built-in tools and no
+MCP servers, and it leaves the original untouched and writes no new transcript. `interview-prompt.md` holds the questions, `weekly.md` the task's
 steps. Its state (who was interviewed, the answers, the digests) lives in
 `~/.claude/state/agent-feedback/`. Cloud and Codex sessions have no transcript here, so their entries
 reach the digest uninterviewed; a cloud session cannot write the log at all and reports in its final

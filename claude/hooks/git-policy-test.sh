@@ -446,6 +446,9 @@ last=$(tail -n 1 "$AGENT_FEEDBACK_LOG" 2>/dev/null)
 check "the line names kind, rule, session, cwd and command" \
   [ "$(printf '%s' "$last" | jq -r '[.kind, .subject, .session, .cwd, .command] | join("|")' 2>/dev/null)" \
     = "denial|git-policy rule 3 (blanket-staging)|test|$F|git add -A" ]
+mkfifo "$T/fifo"; t0=$(date +%s)
+AGENT_FEEDBACK_LOG=$T/fifo run_case deny 3 Bash "$F" "$(sh_ 'git commit -a -m x')"
+check "a log write that hangs is cut off within seconds" [ $(( $(date +%s) - t0 )) -lt 8 ]
 mkdir -p "$T/lone" && cp "$HOOK" "$T/lone/git-policy.sh"
 HOOK0=$HOOK HOOK=$T/lone/git-policy.sh
 run_case deny 3 Bash "$F" "$(sh_ 'git add .')"

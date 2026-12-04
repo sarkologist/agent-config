@@ -16,7 +16,15 @@ unset INTERVIEW_MODEL CLAUDE_CODE_SESSION_ID AGENT_FEEDBACK_SESSION AGENT_FEEDBA
 # fake claude: records its arguments, cwd and PACE_JOB; answers, or fails if $T/claude-fails exists
 cat > "$T/fake-claude" <<EOF
 #!/bin/sh
-{ echo "CALL cwd=\$(pwd -P) job=\$PACE_JOB"; for a in "\$@"; do printf 'ARG[%s]\n' "\$a"; done; } >> "$T/claude-calls"
+{ echo "CALL cwd=\$(pwd -P) job=\$PACE_JOB"; for a in "\$@"; do printf 'ARG[%s]\n' "\$a"; done; echo "STDIN:"; cat; } >> "$T/claude-calls"
+# like claude, --tools takes every following word up to the next option: a prompt after it is swallowed
+seen=0; for a in "\$@"; do
+  case \$seen in
+    1) seen=2 ;;
+    2) case \$a in -*) seen=0 ;; *) echo "prompt swallowed by --tools" >&2; exit 1 ;; esac ;;
+    *) [ "\$a" = --tools ] && seen=1 ;;
+  esac
+done
 [ -f "$T/claude-fails" ] && { echo "boom" >&2; exit 1; }
 echo "ANSWER from the fork"
 EOF
@@ -48,6 +56,11 @@ check "logs and says so" [ "$out" = logged ]
 check "entry has kind, subject, note, suggestion, session, cwd" \
   [ "$(tail -n 1 "$AGENT_FEEDBACK_LOG" | jq -r '[.kind, .subject, .note, .suggestion, .session, .cwd] | join("|")')" \
     = "rule|AGENTS.md: stage explicit paths|had to list 40 files|allow a pathspec file|s1|$T" ]
+out=$(AGENT_FEEDBACK_SESSION=s0 fb rule s "set-url https://x-access-token:ghp_abcdefghijklmnop1234@github.com/a/b; api_key=XYZ987 password: hunter2 sk-ant-api03-aaaaaaaaaaaa")
+red=$(tail -n 1 "$AGENT_FEEDBACK_LOG" | jq -r .note)
+check "credentials are redacted" sh -c "case \"\$1\" in *ghp_*|*XYZ987*|*hunter2*|*api03*|*x-access-token*) false ;; *://REDACTED@*api_key=REDACTED*) true ;; *) false ;; esac" _ "$red"
+check "the log is readable by its owner only" sh -c "ls -l '$AGENT_FEEDBACK_LOG' | grep -q '^-rw-------'"
+sed -i.bak '$d' "$AGENT_FEEDBACK_LOG" && rm -f "$AGENT_FEEDBACK_LOG.bak"
 check "no command field unless a hook sets it" [ "$(tail -n 1 "$AGENT_FEEDBACK_LOG" | jq 'has("command")')" = false ]
 out=$(CLAUDE_CODE_SESSION_ID=s1 fb harness "Bash tool" "cd does not persist" 2>&1)
 check "session falls back to CLAUDE_CODE_SESSION_ID; suggestion optional" \
@@ -78,15 +91,22 @@ out=$("$SH" "$IV" run 2>&1)
 f=$(ls "$T"/state/interviews/*/s1.md 2>/dev/null)
 check "interviews s1 into a file" [ -n "$f" ]
 check "the file holds the answer and the entries summary" sh -c "grep -q 'ANSWER from the fork' '$f' && grep -q '1 rule: AGENTS.md: stage explicit paths' '$f'"
-check "claude resumed a fork, unsaved, without tools" \
-  sh -c "tr '\n' ' ' < '$T/claude-calls' | grep -qF 'ARG[-p] ARG[--resume] ARG[s1] ARG[--fork-session] ARG[--no-session-persistence] ARG[--tools] ARG[]'"
+check "claude resumed a fork, unsaved, without tools or MCP servers" \
+  sh -c "tr '\n' ' ' < '$T/claude-calls' | grep -qF 'ARG[-p] ARG[--resume] ARG[s1] ARG[--fork-session] ARG[--no-session-persistence] ARG[--strict-mcp-config] ARG[--tools] ARG[] STDIN:'"
 check "ran in the state folder under the pace job" has "$T/claude-calls" "CALL cwd=$(cd "$T/state" && pwd -P) job=agent-feedback-interviews"
-check "the prompt carries the questions and s1's entries only" \
-  sh -c "grep -qF '## Harness' '$T/claude-calls' && grep -qF 'had to list 40 files' '$T/claude-calls' && ! grep -qF 's2 note' '$T/claude-calls'"
+check "the prompt, on stdin, carries the questions and s1's entries only" \
+  sh -c "sed -n '/^STDIN:/,\$p' '$T/claude-calls' > '$T/stdin' && grep -qF '## Harness' '$T/stdin' && grep -qF 'had to list 40 files' '$T/stdin' && ! grep -qF 's2 note' '$T/stdin' && ! grep -q '^ARG\[.*Harness' '$T/claude-calls'"
+rm -f "$T/claude-calls"; AGENT_FEEDBACK_SESSION=s7 fb rule r "s7 note" >/dev/null; transcript s7 old
+INTERVIEW_MODEL=haiku "$SH" "$IV" run >/dev/null 2>&1
+check "with a model set, the arguments still end in --tools ''" \
+  sh -c "tr '\n' ' ' < '$T/claude-calls' | grep -qF 'ARG[--model] ARG[haiku] ARG[--tools] ARG[] STDIN:' && grep -q '^s7	interviewed' '$T/state/done'"
 check "pace was booked and released" sh -c "grep -q '^reserve agent-feedback-interviews 5 ' '$T/pace-calls' && grep -q '^release agent-feedback-interviews' '$T/pace-calls'"
 check "done records s1 interviewed and s3 without transcript" \
   sh -c "grep -q '^s1	interviewed	' '$T/state/done' && grep -q '^s3	no-transcript	' '$T/state/done' && ! grep -q '^s2	' '$T/state/done'"
 check "the unsafe id is never used" hasnt "$T/state/done" "evil"
+AGENT_FEEDBACK_SESSION=-x fb rule r "dash id" >/dev/null; transcript -x old
+"$SH" "$IV" run >/dev/null 2>&1
+check "an id starting with - is never used" sh -c "! grep -q '^-x' '$T/state/done' && ! grep -qF 'ARG[-x]' '$T/claude-calls'"
 
 echo "== run again"
 rm -f "$T/claude-calls"
@@ -103,14 +123,23 @@ rm -f "$T/pace-refuses"; touch "$T/claude-fails"
 check "--max 1 interviews one session" [ "$(grep -c '^CALL' "$T/claude-calls")" = 1 ]
 check "a failed interview is marked failed with its output" \
   sh -c "grep -qE '^s[45]	failed	' '$T/state/done' && grep -l 'Interview failed (exit 1)' '$T'/state/interviews/*/s[45].md | grep -q . && grep -q boom '$T'/state/interviews/*/s[45].md"
-rm -f "$T/claude-fails"
-"$SH" "$IV" run >/dev/null 2>&1
-check "the other session is interviewed next run" [ "$(grep -cE '^s[45]	' "$T/state/done")" = 2 ]
+"$SH" "$IV" run --max 5 >/dev/null 2>&1
+check "a failed session is retried once" [ "$(grep -cE '^s[45]	failed' "$T/state/done")" = 3 ]
+rm -f "$T/claude-fails" "$T/claude-calls"
+"$SH" "$IV" run --max 5 >/dev/null 2>&1
+check "after two failures a session is not retried; after one it is" \
+  sh -c "[ \$(grep -c '^CALL' '$T/claude-calls') = 1 ] && [ \$(grep -cE '^s[45]	interviewed' '$T/state/done') = 1 ]"
+AGENT_FEEDBACK_SESSION=s8 fb rule r "s8 note" >/dev/null; transcript s8 old
+out=$(PACE_BIN=$T/no-such-pace "$SH" "$IV" run 2>&1); rc=$?
+check "missing pace stops the run" sh -c "[ $rc = 2 ] && echo \"\$1\" | grep -q 'pace not found' && ! grep -q '^s8	' '$T/state/done'" _ "$out"
+PACE_BIN=$T/no-such-pace "$SH" "$IV" run --no-pace >/dev/null 2>&1
+check "--no-pace runs without a booking" grep -q '^s8	interviewed' "$T/state/done"
+check "--reserve must be a number" sh -c "! '$SH' '$IV' run --reserve lots 2>/dev/null"
 
 echo "== digest"
 out=$("$SH" "$IV" digest-input)
 check "first digest shows every log line and every interview" \
-  sh -c "echo \"\$1\" | grep -q 'Log entries 1-$(wc -l < "$AGENT_FEEDBACK_LOG" | tr -d ' ')' && [ \$(echo \"\$1\" | grep -c '^## .*/interviews/') = 3 ]" _ "$out"
+  sh -c "echo \"\$1\" | grep -q 'Log entries 1-$(wc -l < "$AGENT_FEEDBACK_LOG" | tr -d ' ')' && [ \$(echo \"\$1\" | grep -c '^## .*/interviews/') = $(ls "$T"/state/interviews/*/*.md | wc -l | tr -d ' ') ]" _ "$out"
 "$SH" "$IV" digest-done >/dev/null
 AGENT_FEEDBACK_SESSION=s6 fb harness h "after the digest" >/dev/null
 out=$("$SH" "$IV" digest-input)

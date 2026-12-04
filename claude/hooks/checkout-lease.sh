@@ -99,11 +99,13 @@ for f in "$dir"/*; do
   if [ "$age" -lt "$TTL" ]; then
     mins=$((age / 60))
     repo=$(basename "$target")
-    f_log=$(dirname "${BASH_SOURCE[0]}")/agent-feedback.sh
-    [ -f "$f_log" ] && AGENT_FEEDBACK_SESSION=$SID AGENT_FEEDBACK_CWD=$HCWD AGENT_FEEDBACK_COMMAND=${CMD:-$FPATH} \
-      "$BASH" "$f_log" denial checkout-lease "session $other changed $target $mins min ago" >/dev/null 2>&1
     jq -nc --arg r "checkout-lease: session $other changed $target $mins min ago and may still be working there. Move your work to a git worktree under ~/worktrees/$repo/ (git -C \"$target\" worktree add \"\$HOME/worktrees/$repo/<branch>\" -b <branch>) and continue there, using absolute paths into it. In the Claude desktop app, also call change_directory with that folder so the app shows where you are working (not EnterWorktree: the app ignores it, and it blocks git in the main checkout). If that session has finished, ask the user to clear its record ($f)." \
       '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
+    # log the refusal after printing it, for at most 3 seconds
+    f_log=$(dirname "${BASH_SOURCE[0]}")/agent-feedback.sh
+    [ -f "$f_log" ] && ( AGENT_FEEDBACK_SESSION=$SID AGENT_FEEDBACK_CWD=$HCWD AGENT_FEEDBACK_COMMAND=${CMD:-$FPATH} \
+      perl -e 'alarm shift; exec @ARGV' 3 "$BASH" "$f_log" denial checkout-lease "session $other changed $target $mins min ago" \
+      </dev/null; : ) >/dev/null 2>&1
     exit 0
   fi
 done

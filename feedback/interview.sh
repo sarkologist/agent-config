@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # interview.sh: interview the agent sessions that logged feedback, and hand the results to a digest.
 #
-#   interview.sh run [--max N] [--reserve PCT] [--dry-run]
+#   interview.sh run [--max N] [--reserve PCT] [--dry-run] [--no-pace]
 #       For each session named in the feedback log that has not been interviewed yet, most entries
-#       first: resume a fork of it (claude --resume ID --fork-session --no-session-persistence
-#       --tools ""), so it answers with its full context while the original session is neither
-#       changed nor saved over, and nothing it says can run a tool. The questions are
-#       interview-prompt.md, followed by the session's own log entries. Answers go to
-#       $STATE/interviews/<date>/<session>.md.
+#       first: resume a fork of it (claude -p --resume ID --fork-session --no-session-persistence
+#       --strict-mcp-config --tools ""), so it answers with its full context while the original
+#       session is neither changed nor saved over, with no built-in tools and no MCP servers (settings
+#       hooks still run). The questions are interview-prompt.md, followed by the session's own log
+#       entries, sent on stdin. Answers go to $STATE/interviews/<date>/<session>.md.
 #       Skips sessions whose transcript changed in the last $INTERVIEW_MIN_AGE_MIN minutes (still
 #       running). Books budget first: pace reserve agent-feedback-interviews PCT (default 5), released
-#       at exit; stops if pace refuses. --max (default 5) caps the interviews of one run; the rest wait.
+#       at exit; stops if pace refuses or is missing (--no-pace runs without a booking). --max
+#       (default 5) caps the interviews of one run; the rest wait.
 #       --dry-run lists what would be interviewed and books nothing.
 #   interview.sh digest-input
 #       Prints the log entries and interview files that no digest has covered yet, and remembers
@@ -18,8 +19,9 @@
 #   interview.sh digest-done
 #       Marks everything the last digest-input printed as covered.
 #
-# Every session is interviewed at most once: $STATE/done records it as interviewed, failed or
-# no-transcript (a cloud or Codex session, or one whose transcript is gone).
+# Every session is interviewed once: $STATE/done records it as interviewed or no-transcript (a cloud
+# or Codex session, or one whose transcript is gone), or as failed, which is retried once in a
+# later run.
 #
 # Env: AGENT_FEEDBACK_LOG    the log (default ~/.claude/state/agent-feedback.jsonl)
 #      AGENT_FEEDBACK_STATE  state folder (default ~/.claude/state/agent-feedback)
@@ -48,26 +50,29 @@ touch "$DONE"
 entries() { [ -f "$LOG" ] && jq -c -R 'fromjson? // empty | select(type == "object")' "$LOG"; }
 lines() { [ -f "$LOG" ] && wc -l < "$LOG" | tr -d ' ' || echo 0; }
 mark() { printf '%s\t%s\t%s\n' "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$DONE"; }
-is_done() { awk -F'\t' -v s="$1" '$1 == s { f = 1 } END { exit !f }' "$DONE"; }
+is_done() {  # interviewed, no transcript, or failed twice
+  awk -F'\t' -v s="$1" '$1 == s { if ($2 == "failed") n++; else f = 1 } END { exit !(f || n >= 2) }' "$DONE"
+}
 transcript() {
   local f
   for f in "$PROJECTS"/*/"$1".jsonl; do [ -f "$f" ] && { echo "$f"; return; }; done
 }
 
 cmd_run() {
-  local max=5 pct=5 dry=0
+  local max=5 pct=5 dry=0 usepace=1
   while [ $# -gt 0 ]; do
     case $1 in
-      --max) max=${2:-}; shift ;; --reserve) pct=${2:-}; shift ;; --dry-run) dry=1 ;;
+      --max) max=${2:-}; shift ;; --reserve) pct=${2:-}; shift ;; --dry-run) dry=1 ;; --no-pace) usepace=0 ;;
       *) die "unknown option $1" ;;
     esac
     shift
   done
   case $max in ''|*[!0-9]*) die "--max needs a number" ;; esac
+  case $pct in ''|*[!0-9.]*) die "--reserve needs a number" ;; esac
 
-  # sessions by number of entries, most first; only plain ids (they become file names)
+  # sessions by number of entries, most first; only plain ids (they become file names and arguments)
   local ids id t todo= ntodo=0 nactive=0 nmissing=0
-  ids=$(entries | jq -r '.session // empty' | grep -E '^[A-Za-z0-9_-]+$' | sort | uniq -c | sort -rn | awk '{ print $2 }')
+  ids=$(entries | jq -r '.session // empty' | grep -E '^[A-Za-z0-9][A-Za-z0-9_-]*$' | sort | uniq -c | sort -rn | awk '{ print $2 }')
   for id in $ids; do
     is_done "$id" && continue
     t=$(transcript "$id")
@@ -89,12 +94,11 @@ cmd_run() {
     return 0
   fi
 
-  if command -v "$PACE" >/dev/null 2>&1; then
+  if [ $usepace = 1 ]; then
+    command -v "$PACE" >/dev/null 2>&1 || die "pace not found (PATH=$PATH); fix PATH, or pass --no-pace to run without a booking"
     "$PACE" reserve "$JOB" "$pct" --note "agent-feedback interviews: $ntodo sessions" \
       || die "pace refused the booking; try a smaller --max or --reserve, or wait for the window to reset"
     trap '"$PACE" release "$JOB" >/dev/null 2>&1' EXIT
-  else
-    echo "interview.sh: pace not found; running without a booking" >&2
   fi
 
   local day out prompt rc n_ok=0 n_fail=0 model=()
@@ -119,9 +123,10 @@ $(entries | jq -c --arg s "$id" 'select(.session == $s) | del(.session, .agent)'
       echo "- entries: $(entries | jq -r --arg s "$id" 'select(.session == $s) | "\(.kind): \(.subject)"' | sort | uniq -c | sed 's/^ *//' | tr '\n' ';')"
       echo
     } > "$out"
-    ( cd "$STATE" && PACE_JOB=$JOB perl -e 'alarm shift; exec @ARGV or exit 127' "$TIMEOUT" \
-        "$CLAUDE" -p --resume "$id" --fork-session --no-session-persistence --tools "" ${model[@]+"${model[@]}"} "$prompt" ) \
-      >> "$out.tmp" 2>&1
+    # The prompt goes on stdin: --tools takes several values and would swallow a prompt argument.
+    printf '%s\n' "$prompt" | ( cd "$STATE" && PACE_JOB=$JOB perl -e 'alarm shift; exec @ARGV or exit 127' "$TIMEOUT" \
+        "$CLAUDE" -p --resume "$id" --fork-session --no-session-persistence --strict-mcp-config \
+        ${model[@]+"${model[@]}"} --tools "" ) >> "$out.tmp" 2>&1
     rc=$?
     if [ $rc = 0 ] && [ -s "$out.tmp" ]; then
       cat "$out.tmp" >> "$out"; mark "$id" interviewed; n_ok=$((n_ok + 1)); echo "interviewed $id -> $out"
