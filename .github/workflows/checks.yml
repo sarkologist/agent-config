@@ -26,6 +26,8 @@ jobs:
         run: bash claude/hooks/git-policy-test.sh
       - name: checkout-lease tests
         run: bash claude/hooks/checkout-lease-test.sh
+      - name: agent-feedback interview tests
+        run: bash feedback/interview-test.sh
 
   shared-blocks:
     runs-on: ubuntu-latest

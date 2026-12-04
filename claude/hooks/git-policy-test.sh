@@ -45,6 +45,7 @@ set +e
 [ "$(git -C "$T/repo" symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/main ] || { echo "setup: origin/HEAD not set" >&2; exit 2; }
 
 export GIT_POLICY_REPOS=$T/git-policy.repos GIT_POLICY_IMMUTABLE=$T/git-policy.immutable
+export AGENT_FEEDBACK_LOG=$T/feedback.jsonl   # denials are logged here, never to the real log
 # fake gh: `gh pr list --head B ...` prints "SHA BASE" for each "B SHA BASE" line of $T/merged-prs
 export GIT_POLICY_GH=$T/fake-gh
 : > "$T/merged-prs"
@@ -430,6 +431,26 @@ run_case deny 6 Bash "$F" "$(sh_ 'git push origin refs/tags/v1')"
 run_case deny 6 Bash "$F" "$(sh_ 'git push --follow-tags origin main')"
 run_case deny 6 Bash "$F" "$(sh_ 'git push origin v1')"
 run_case allow "" Bash "$F" "$(sh_ 'git push origin topic')"
+
+echo "== denials are logged"
+check() {  # check <desc> <condition...>
+  if "${@:2}"; then PASS=$((PASS+1)); echo "PASS $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; fi
+}
+nlog() { [ -f "$AGENT_FEEDBACK_LOG" ] && wc -l < "$AGENT_FEEDBACK_LOG" | tr -d ' ' || echo 0; }
+n0=$(nlog)
+run_case allow "" Bash "$F" "$(sh_ 'git status')"
+check "an allowed call logs nothing" [ "$(nlog)" = "$n0" ]
+run_case deny 3 Bash "$F" "$(sh_ 'git add -A')"
+check "a denial logs one line" [ "$(nlog)" = $((n0 + 1)) ]
+last=$(tail -n 1 "$AGENT_FEEDBACK_LOG" 2>/dev/null)
+check "the line names kind, rule, session, cwd and command" \
+  [ "$(printf '%s' "$last" | jq -r '[.kind, .subject, .session, .cwd, .command] | join("|")' 2>/dev/null)" \
+    = "denial|git-policy rule 3 (blanket-staging)|test|$F|git add -A" ]
+mkdir -p "$T/lone" && cp "$HOOK" "$T/lone/git-policy.sh"
+HOOK0=$HOOK HOOK=$T/lone/git-policy.sh
+run_case deny 3 Bash "$F" "$(sh_ 'git add .')"
+HOOK=$HOOK0
+check "without agent-feedback.sh the hook still denies and logs nothing" [ "$(nlog)" = $((n0 + 1)) ]
 
 echo "== robustness"
 raw_case "empty stdin" ''

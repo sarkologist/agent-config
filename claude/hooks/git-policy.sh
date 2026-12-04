@@ -33,6 +33,7 @@
 #   non-empty (or GIT_POLICY_CLOUD=1), pushes not targeting the default branch are allowed.
 #
 # Input: hook JSON on stdin. Output: one deny JSON line when a rule fires, else nothing.
+# Each denial is also logged by agent-feedback.sh, beside this script, if it is there.
 # Always exits 0; internal errors (bad JSON, missing git/jq) allow silently.
 # Also handles MultiEdit/NotebookEdit and Codex shell tools named shell/local_shell/exec_command.
 #
@@ -66,10 +67,10 @@ data=$(jq -r '
            elif . == null then "" else tostring end;
   (.tool_input) as $raw
   | ($raw | if type == "object" then . else {} end) as $ti
-  | @sh "TOOL=\(.tool_name | str) HCWD=\(.cwd | str) WDIR=\($ti.workdir | str) CMD=\(($ti.command // $ti.cmd) | str) FPATH=\(($ti.file_path // $ti.notebook_path) | str) PATCH=\([$ti.command, $ti.patch, $ti.input, $raw] | map(select(type == "string" and . != "")) | (.[0] // ""))"
+  | @sh "SID=\(.session_id | str) TOOL=\(.tool_name | str) HCWD=\(.cwd | str) WDIR=\($ti.workdir | str) CMD=\(($ti.command // $ti.cmd) | str) FPATH=\(($ti.file_path // $ti.notebook_path) | str) PATCH=\([$ti.command, $ti.patch, $ti.input, $raw] | map(select(type == "string" and . != "")) | (.[0] // ""))"
 ' 2>/dev/null) || exit 0
 [ -n "$data" ] || exit 0
-TOOL= HCWD= WDIR= CMD= FPATH= PATCH=
+SID= TOOL= HCWD= WDIR= CMD= FPATH= PATCH=
 eval "$data"
 
 case $TOOL in
@@ -85,9 +86,18 @@ emit() {
     1) name=default-branch ;; 2) name=push-consent ;; 3) name=blanket-staging ;; 4) name=immutable-dir ;;
     5) name=destructive ;; *) name=outward ;;
   esac
+  log_denial "git-policy rule $DENY_N ($name)" "$DENY_MSG"
   jq -nc --arg r "git-policy rule $DENY_N ($name): $DENY_MSG" \
     '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
   exit 0
+}
+# log_denial SUBJECT NOTE: record the refusal for feedback/interview.sh; never fails the hook
+log_denial() {
+  local f
+  f=$(dirname "${BASH_SOURCE[0]}")/agent-feedback.sh
+  [ -f "$f" ] || return 0
+  AGENT_FEEDBACK_SESSION=$SID AGENT_FEEDBACK_CWD=$HCWD AGENT_FEEDBACK_COMMAND=${CMD:-${FPATH:-$PATCH}} \
+    "$BASH" "$f" denial "$1" "$2" >/dev/null 2>&1 || true
 }
 deny() {
   if [ -z "$DENY_N" ] || [ "$1" -lt "$DENY_N" ]; then DENY_N=$1 DENY_MSG=$2; fi
