@@ -64,6 +64,9 @@ bash ~/.claude/hooks/git-policy-test.sh   # the hook's own tests
 bash ~/.claude/hooks/checkout-lease-test.sh
 ```
 
+CI (`.github/workflows/checks.yml`) runs the two test scripts on macOS and Ubuntu, and the shared-block
+check against this repository's own copies, on every pull request and push to `main`.
+
 `./link.sh --apply` creates missing links. When a copy shows `DIFFERS`, an app or a person changed the
 live file: copy it into the repo, review, commit.
 
