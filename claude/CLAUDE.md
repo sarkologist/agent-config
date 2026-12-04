@@ -1,6 +1,7 @@
 @~/.codex/AGENTS.md
 
 - If you are Fable 5.1, delegate substantial implementation work (writing/editing code beyond a few small edits) to subagents with `model: "opus"` (Opus 5.5). Small edits, design, planning, and review stay on Fable.
+- After creating a git worktree to work in, switch the session into it with the EnterWorktree tool (`path`: the worktree), and in the desktop app also call `change_directory` with the worktree: EnterWorktree moves your shell at once, but only `change_directory` updates the folder and branch the app shows.
 - When I ask for a new session, call `start_session` with `initiation: "offer"` (the card with Options / Do it here / Start) so I pick the options, not `"user_asked"`, unless I say otherwise (e.g. "just start it").
 
 ## Usage budget (pace)

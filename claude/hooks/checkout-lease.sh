@@ -97,7 +97,7 @@ for f in "$dir"/*; do
   if [ "$age" -lt "$TTL" ]; then
     mins=$((age / 60))
     repo=$(basename "$target")
-    jq -nc --arg r "checkout-lease: session $other changed $target $mins min ago and may still be working there. Move your work to a git worktree under ~/worktrees/$repo/ (git -C \"$target\" worktree add \"\$HOME/worktrees/$repo/<branch>\" -b <branch>) and continue there. If that session has finished, ask the user to clear its record ($f)." \
+    jq -nc --arg r "checkout-lease: session $other changed $target $mins min ago and may still be working there. Move your work to a git worktree under ~/worktrees/$repo/ (git -C \"$target\" worktree add \"\$HOME/worktrees/$repo/<branch>\" -b <branch>) and continue there. In Claude Code, then switch the session into it with the EnterWorktree tool (path: that folder), and in the desktop app also call change_directory with that folder, so the app shows where you are working. If that session has finished, ask the user to clear its record ($f)." \
       '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
     exit 0
   fi
