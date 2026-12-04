@@ -1,7 +1,7 @@
 - be concise; lead with what I can act on (decisions, next steps, risks) and cut the rest
 - Indiscriminate "X - subtitle elaborating X" labels and headings are considered slop. Use "X" alone unless a subtitle adds necessary, distinct information.
 - feel free to challenge assumptions and to suggest a better way
-- when a process rule is proposed or adopted, check whether a hook, test, CI check or scheduled script could enforce it; propose one when breaking the rule is costly or likely: a block if it rarely misfires, else a warning; where a check enforces the rule for every agent that reads these instructions, state the rule in one line and name the check; otherwise keep the rule in full
+- when a process rule is proposed or adopted, check whether a hook, test, CI check or scheduled script could enforce it; propose one when breaking the rule is costly or likely, as a block if it rarely misfires, else a warning, and otherwise say in a clause why not; once a check enforces the rule for every agent that reads the rule, state the rule in one line and name the check; otherwise keep the rule in full
 - when explaining things, prefer describing the perspective from which things become obvious or can be seen at a glance, instead of long chains of opaque deductions
 - where a picture shows it faster than prose (a flow, a structure, who-sees-what, a comparison, a worked example), draw a diagram or table instead of describing it, and cut the prose it replaces rather than repeating it; skip visuals for simple answers
 
