@@ -3,10 +3,13 @@
 How I run coding agents (Claude Code and Codex) across my repositories: the guardrails they work
 under, the rules they share, and the checks that keep the setup honest.
 
-- **`git-policy.sh`** is a pre-action hook that blocks only what a `git revert` cannot undo: force
-  pushes, deleted branches, discarded uncommitted work, blanket staging, writes to raw-source folders,
-  and publishing (a push to a public repository waits for the owner's recorded consent). Everything
-  reversible is allowed, so agents are not slowed by rules that guard nothing. 164 tests.
+- **`git-policy.sh`** is a pre-action hook that blocks three kinds of action: what a `git revert`
+  cannot undo (force pushes, deleted branches, discarded uncommitted work); what reaches beyond the
+  repository (a push to a public repository waits for the owner's recorded consent, and nothing is
+  committed to its default branch; releases, remote and visibility changes); and what is easy to miss
+  in review (blanket staging, which sweeps in edits that are not the agent's, and writes to
+  raw-source folders). Everything else is allowed, since a revert undoes it, so agents are not slowed
+  by rules that guard nothing. 250 tests.
 - **`checkout-lease.sh`** keeps two agent sessions out of one checkout. A session claims a checkout
   just by editing in it; a second session is refused and sent to a git worktree. Nothing to remember,
   so nothing to forget. 30 tests.
