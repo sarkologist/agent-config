@@ -258,8 +258,8 @@ run_case deny 5 Bash "$F" "$(sh_ 'git clean --force -x')"
 run_case allow "" Bash "$F" "$(sh_ 'git clean -nd')"
 run_case allow "" Bash "$F" "$(sh_ 'git clean -dn')"
 run_case allow "" Bash "$F" "$(sh_ 'git clean -fdn')"
-run_case deny 5 Bash "$F" "$(sh_ 'git branch -D topic')"
-run_case deny 5 Bash "$F" "$(sh_ 'git branch --delete --force topic')"
+run_case allow "" Bash "$F" "$(sh_ 'git branch -D topic')"
+run_case allow "" Bash "$F" "$(sh_ 'git branch --delete --force topic')"
 run_case allow "" Bash "$F" "$(sh_ 'git branch -d topic')"
 # branch -D: allowed once a pull request into the default branch merged at the branch's tip
 q git -C "$F" switch -c sq && q git -C "$F" commit --allow-empty -m sq && q git -C "$F" switch main
@@ -270,7 +270,8 @@ run_case allow "" Bash "$F" "$(sh_ 'git branch -D sq')"
 run_case allow "" Bash "$F" "$(sh_ 'git branch --delete --force sq')"
 run_case allow "" Bash "$F" "$(sh_ 'git branch -d -f sq')"
 run_case allow "" Bash / "$(sh_ "git -C $F branch -D sq")"
-run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq topic')"
+run_case allow "" Bash "$F" "$(sh_ 'git branch -D sq topic')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D topic landed-not')"
 run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq nonexistent')"
 run_case deny 5 Bash "$F" "$(sh_ 'git branch -D')"
 run_case deny 5 Bash "$F" "$(sh_ 'git branch -D -r sq')"
@@ -283,6 +284,27 @@ printf 'sq %s main\n' "$(git -C "$F" rev-parse main)" > "$T/merged-prs"
 run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq')"
 printf 'other %s main\n' "$FSQ" > "$T/merged-prs"
 run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq')"
+# -D of a branch already in the default branch (stale upstream makes -d refuse)
+q git -C "$F" branch landed main~1
+run_case allow "" Bash "$F" "$(sh_ 'git branch -D landed')"
+run_case deny 5 Bash "$F" "$(sh_ 'git status; git branch -D landed')"
+run_case deny 5 Bash "$F" "$(sh_ "git --git-dir=$F/.git branch -D landed")"
+run_case deny 5 Bash "$F" "$(sh_ "env -C $T/alt git branch -D landed")"
+run_case deny 5 Bash "$F" "$(sh_ 'printf x > .git/refs/heads/landed && git branch -D landed')"
+# ...never the default branch itself, which is trivially in itself
+q git -C "$F" switch -c side
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D main')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D master')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D main landed')"
+q git -C "$F" switch main
+# ...or in origin's default branch when there is no local one
+q git clone "$T/del.git" "$T/del3"
+q git -C "$T/del3" switch -c work
+q git -C "$T/del3" update-ref -d refs/heads/main
+q git -C "$T/del3" branch ol origin/main
+q git -C "$T/del3" switch -c unm && q git -C "$T/del3" commit --allow-empty -m unm && q git -C "$T/del3" switch work
+run_case allow "" Bash "$T/del3" "$(sh_ 'git branch -D ol')"
+run_case deny 5 Bash "$T/del3" "$(sh_ 'git branch -D unm')"
 # force-delete spelled other ways: clusters, abbreviations, names after --
 : > "$T/merged-prs"
 run_case deny 5 Bash "$F" "$(sh_ 'git branch -df sq')"
