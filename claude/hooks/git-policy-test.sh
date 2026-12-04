@@ -289,6 +289,22 @@ q git -C "$F" branch landed main~1
 run_case allow "" Bash "$F" "$(sh_ 'git branch -D landed')"
 run_case deny 5 Bash "$F" "$(sh_ 'git status; git branch -D landed')"
 run_case deny 5 Bash "$F" "$(sh_ "git --git-dir=$F/.git branch -D landed")"
+run_case deny 5 Bash "$F" "$(sh_ "env -C $T/alt git branch -D landed")"
+run_case deny 5 Bash "$F" "$(sh_ 'printf x > .git/refs/heads/landed && git branch -D landed')"
+# ...never the default branch itself, which is trivially in itself
+q git -C "$F" switch -c side
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D main')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D master')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D main landed')"
+q git -C "$F" switch main
+# ...or in origin's default branch when there is no local one
+q git clone "$T/del.git" "$T/del3"
+q git -C "$T/del3" switch -c work
+q git -C "$T/del3" update-ref -d refs/heads/main
+q git -C "$T/del3" branch ol origin/main
+q git -C "$T/del3" switch -c unm && q git -C "$T/del3" commit --allow-empty -m unm && q git -C "$T/del3" switch work
+run_case allow "" Bash "$T/del3" "$(sh_ 'git branch -D ol')"
+run_case deny 5 Bash "$T/del3" "$(sh_ 'git branch -D unm')"
 # force-delete spelled other ways: clusters, abbreviations, names after --
 : > "$T/merged-prs"
 run_case deny 5 Bash "$F" "$(sh_ 'git branch -df sq')"

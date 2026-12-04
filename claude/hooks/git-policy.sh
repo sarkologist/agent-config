@@ -51,6 +51,7 @@ REPOS_FILE=${GIT_POLICY_REPOS:-$HOME/.claude/hooks/git-policy.repos}
 GH=${GIT_POLICY_GH:-gh}
 GH_SECS=${GIT_POLICY_GH_SECS:-10}
 GITCMDS=0   # git and gh commands seen so far in this tool call
+OTHERDIR=   # set when a command runs in a directory the parser does not follow (env -C, sudo -D)
 IMM_FILE=${GIT_POLICY_IMMUTABLE:-$HOME/.claude/hooks/git-policy.immutable}
 OPC=$'\035'   # prefix of operator tokens (redirections, subshell markers)
 UNK=$'\034'   # stands for text the parser cannot know (command substitution, variables)
@@ -586,13 +587,25 @@ merged_remote() {
   pr_merged "$d" "$b" "$sha" "${def#refs/remotes/$r/}"
 }
 
+# tip_is_current -> 0 if the tip in_default and pr_merged read is the one git will act on: the first
+# git or gh command of the tool call (an earlier one may move the branch), no other repository or
+# directory named (--git-dir, --work-tree, GIT_DIR and the like, env -C, sudo -D), and no direct
+# write to refs.
+tip_is_current() {
+  [ "$GITCMDS" = 1 ] && [ -z "$OTHERDIR" ] || return 1
+  case $CMD$PATCH in
+    *--git-dir*|*--work-tree*|*GIT_DIR*|*GIT_WORK_TREE*|*GIT_COMMON_DIR*|*GIT_INDEX_FILE*|*GIT_OBJECT_DIRECTORY*|*GIT_NAMESPACE*) return 1 ;;
+    *.git/refs*|*.git/packed-refs*|*update-ref*) return 1 ;;
+  esac
+  return 0
+}
+
 # in_default DIR SHA -> 0 if SHA is in the history of a default branch (RI_DEFS), local or origin's,
 # so deleting a branch at SHA loses nothing (git branch -d also refuses when the branch's upstream is
 # stale). First git or gh command of the tool call only, like pr_merged.
 in_default() {
   local d=$1 sha=$2 b
-  [ "$GITCMDS" = 1 ] || return 1
-  case $CMD$PATCH in *--git-dir*|*--work-tree*|*GIT_DIR*|*GIT_WORK_TREE*|*GIT_COMMON_DIR*|*GIT_INDEX_FILE*|*GIT_OBJECT_DIRECTORY*|*GIT_NAMESPACE*) return 1 ;; esac
+  tip_is_current || return 1
   for b in $RI_DEFS; do
     for b in "refs/heads/$b" "refs/remotes/origin/$b"; do
       is_rev "$d" "$b" && git -C "$d" merge-base --is-ancestor "$sha" "$b" 2>/dev/null && return 0
@@ -609,8 +622,7 @@ in_default() {
 # --work-tree, GIT_DIR and the like, anywhere in the command). gh gets GH_SECS seconds.
 pr_merged() {
   local d=$1 b=$2 sha=$3 defs=$4 out base
-  [ "$GITCMDS" = 1 ] || return 1
-  case $CMD$PATCH in *--git-dir*|*--work-tree*|*GIT_DIR*|*GIT_WORK_TREE*|*GIT_COMMON_DIR*|*GIT_INDEX_FILE*|*GIT_OBJECT_DIRECTORY*|*GIT_NAMESPACE*) return 1 ;; esac
+  tip_is_current || return 1
   case $b$sha in *"$UNK"*) return 1 ;; esac
   case $b in ''|-*|refs/*) return 1 ;; esac
   case $sha in *[!0-9a-f]*|'') return 1 ;; esac
@@ -750,7 +762,7 @@ r5_local() {  # r5_local SUB DIR ARGS... -> rules 5 and 6 on non-push git subcom
         for t in "${nm[@]}"; do
           case $t in *"$UNK"*|-*|refs/*) sha= ;;
             *) sha=$(git -C "$d" rev-parse -q --verify "refs/heads/$t^{commit}" 2>/dev/null) ;; esac
-          [ -n "$sha" ] && { in_default "$d" "$sha" || pr_merged "$d" "$t" "$sha" "$RI_DEFS"; } || { nb=0; break; }
+          [ -n "$sha" ] && { { ! is_default "$t" && in_default "$d" "$sha"; } || pr_merged "$d" "$t" "$sha" "$RI_DEFS"; } || { nb=0; break; }
         done
         [ $nb -gt 0 ] && return
       fi
@@ -942,6 +954,7 @@ process_segs() {  # process_segs FIRST END LEVEL
         env|command|builtin|exec|nohup|time|sudo)
           cmd=${t##*/}; i=$((i+1))
           while [ $i -lt $nw ]; do
+            case $cmd:${w[i]} in env:-C*|env:--chdir*|sudo:-D*|sudo:--chdir*) OTHERDIR=1 ;; esac
             case $cmd:${w[i]} in
               env:-u|env:-C|env:-S|env:--unset|env:--chdir|env:--split-string|exec:-a|sudo:-u|sudo:-g|sudo:-h|sudo:-p|sudo:-C|sudo:-D|sudo:-r|sudo:-t|sudo:-U) i=$((i+2)) ;;
               *:-*) i=$((i+1)) ;;
