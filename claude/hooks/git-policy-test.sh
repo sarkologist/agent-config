@@ -51,8 +51,10 @@ export GIT_POLICY_GH=$T/fake-gh
 cat > "$T/fake-gh" <<EOF
 #!/bin/sh
 [ "\$1 \$2" = "pr list" ] || exit 1
+case " \$* " in *" --state merged "*" --json headRefOid,baseRefName "*) ;; *) exit 1 ;; esac
 while [ \$# -gt 0 ]; do [ "\$1" = --head ] && h=\$2; shift; done
 [ -n "\$h" ] || exit 1
+[ -f "$T/gh-hang" ] && sleep 5
 awk -v h="\$h" '\$1 == h { print \$2 " " \$3 }' "$T/merged-prs"
 EOF
 chmod +x "$T/fake-gh"
@@ -281,6 +283,32 @@ printf 'sq %s main\n' "$(git -C "$F" rev-parse main)" > "$T/merged-prs"
 run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq')"
 printf 'other %s main\n' "$FSQ" > "$T/merged-prs"
 run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq')"
+# force-delete spelled other ways: clusters, abbreviations, names after --
+: > "$T/merged-prs"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -df sq')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -fd sq')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -d --forc sq')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch --dele -f sq')"
+run_case allow "" Bash "$F" "$(sh_ 'git branch -d --format=x sq')"
+printf 'sq %s main\n' "$FSQ" > "$T/merged-prs"
+run_case allow "" Bash "$F" "$(sh_ 'git branch -df sq')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq -- -x')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D --rem sq')"
+# the tip checked must be the one git acts on
+q git init -b main "$T/alt"
+q git -C "$T/alt" commit --allow-empty -m init
+q git -C "$T/alt" switch -c sq && q git -C "$T/alt" commit --allow-empty -m unmerged
+run_case deny 5 Bash "$F" "$(sh_ "git --git-dir=$T/alt/.git branch -D sq")"
+run_case deny 5 Bash "$F" "$(sh_ "git --git-dir $T/alt/.git --work-tree $T/alt branch -D sq")"
+run_case deny 5 Bash "$F" "$(sh_ "GIT_DIR=$T/alt/.git git branch -D sq")"
+run_case deny 5 Bash "$F" "$(sh_ "export GIT_DIR=$T/alt/.git; git branch -D sq")"
+run_case deny 5 Bash "$F" "$(sh_ 'git switch sq && git commit --allow-empty -m late && git switch main && git branch -D sq')"
+run_case deny 5 Bash "$F" "$(sh_ 'gh pr checkout 1; git branch -D sq')"
+run_case allow "" Bash "$F" "$(sh_ 'echo cleanup && git branch -D sq')"
+# gh that hangs counts as not merged
+touch "$T/gh-hang"
+GIT_POLICY_GH_SECS=1 run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq')"
+rm -f "$T/gh-hang"
 : > "$T/merged-prs"
 run_case deny 5 Bash "$F" "$(sh_ 'git stash drop')"
 run_case deny 5 Bash "$F" "$(sh_ 'git stash clear')"

@@ -27,6 +27,7 @@
 #   GIT_POLICY_REPOS, GIT_POLICY_IMMUTABLE  alternative config paths
 #   GIT_POLICY_CLOUD=1                      force the cloud exception on (testing)
 #   GIT_POLICY_GH                           gh command to ask about merged pull requests (default gh)
+#   GIT_POLICY_GH_SECS                      seconds gh may take before it counts as not merged (default 10)
 # Cloud exception (rule 2 only): if CLAUDE_CODE_REMOTE or CLAUDE_CODE_CLOUD_SESSION_ID is
 #   non-empty (or GIT_POLICY_CLOUD=1), pushes not targeting the default branch are allowed.
 #
@@ -48,6 +49,8 @@ set -f
 
 REPOS_FILE=${GIT_POLICY_REPOS:-$HOME/.claude/hooks/git-policy.repos}
 GH=${GIT_POLICY_GH:-gh}
+GH_SECS=${GIT_POLICY_GH_SECS:-10}
+GITCMDS=0   # git and gh commands seen so far in this tool call
 IMM_FILE=${GIT_POLICY_IMMUTABLE:-$HOME/.claude/hooks/git-policy.immutable}
 OPC=$'\035'   # prefix of operator tokens (redirections, subshell markers)
 UNK=$'\034'   # stands for text the parser cannot know (command substitution, variables)
@@ -586,14 +589,19 @@ merged_remote() {
 # pr_merged DIR BRANCH SHA DEFAULTS -> 0 if gh, asked from DIR, knows a merged pull request from
 # BRANCH into one of DEFAULTS whose head was SHA: whatever the merge method, everything up to SHA
 # is in the default branch. Anything gh cannot answer counts as not merged.
+# Only when the tip it checks is the one git will act on: the first git or gh command of the tool
+# call (an earlier one may move the branch first) and no other repository named (--git-dir,
+# --work-tree, GIT_DIR and the like, anywhere in the command). gh gets GH_SECS seconds.
 pr_merged() {
   local d=$1 b=$2 sha=$3 defs=$4 out base
+  [ "$GITCMDS" = 1 ] || return 1
+  case $CMD$PATCH in *--git-dir*|*--work-tree*|*GIT_DIR*|*GIT_WORK_TREE*|*GIT_COMMON_DIR*|*GIT_INDEX_FILE*|*GIT_OBJECT_DIRECTORY*|*GIT_NAMESPACE*) return 1 ;; esac
   case $b$sha in *"$UNK"*) return 1 ;; esac
   case $b in ''|-*|refs/*) return 1 ;; esac
   case $sha in *[!0-9a-f]*|'') return 1 ;; esac
-  command -v "$GH" >/dev/null 2>&1 || return 1
-  out=$(cd "$d" 2>/dev/null && "$GH" pr list --head "$b" --state merged --limit 100 \
-    --json headRefOid,baseRefName --jq '.[] | "\(.headRefOid) \(.baseRefName)"' 2>/dev/null) || return 1
+  command -v "$GH" >/dev/null 2>&1 && command -v perl >/dev/null 2>&1 || return 1
+  out=$(cd "$d" 2>/dev/null && perl -e 'alarm shift; exec @ARGV or exit 127' "$GH_SECS" "$GH" pr list --head "$b" --state merged \
+    --limit 100 --json headRefOid,baseRefName --jq '.[] | "\(.headRefOid) \(.baseRefName)"' 2>/dev/null) || return 1
   for base in $defs; do
     case "$NL$out$NL" in *"$NL$sha $base$NL"*) return 0 ;; esac
   done
@@ -651,7 +659,7 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
     for ((k = 0; k < n; k++)); do
       [ $dflag = 1 ] || [ -z "${srcs[k]}" ] || continue
       merged_remote "$d" "$rname" "${tg[k]}" && continue
-      deny 5 "git push --delete/:ref deletes remote ref '${tg[k]}', which is not merged into ${rname:-the remote}'s default branch (squash and rebase merges don't count; if it was just merged, git fetch first); ask the user"
+      deny 5 "git push --delete/:ref deletes remote ref '${tg[k]}', which is not merged into ${rname:-the remote}'s default branch (if it was just merged, git fetch first; after a squash or rebase merge it is allowed once gh shows a pull request into the default branch merged at that tip, run as its own command); ask the user"
       break
     done
   fi
@@ -701,13 +709,24 @@ r5_local() {  # r5_local SUB DIR ARGS... -> rules 5 and 6 on non-push git subcom
       for t; do case $t in --force) f=1 ;; --*) ;; -*f*) f=1 ;; esac; done
       [ $f = 1 ] && deny 5 "git clean -f deletes untracked files, which git cannot restore; ask the user" ;;
     branch)
-      local rr=0 sha nb=0
+      local rr=0 sha nb=0 dd2=0 cl k
       local -a nm
+      # git takes any unambiguous abbreviation of a long option, and clusters short ones
       for t; do
+        if [ $dd2 = 1 ]; then nm[nb]=$t; nb=$((nb+1)); continue; fi
         case $t in
-          --delete|-d) dd=1 ;; --force|-f) f=1 ;; --remotes|-r) rr=1 ;;
+          --) dd2=1 ;;
+          --de*) dd=1 ;;
+          --form*) ;;
+          --fo*) f=1 ;;
+          --rem*) rr=1 ;;
           --*) ;;
-          -*) case $t in *D*) dd=1 f=1 ;; esac; case $t in *r*) rr=1 ;; esac ;;
+          -?*)
+            cl=${t#-}; k=0
+            while [ $k -lt ${#cl} ]; do
+              case ${cl:k:1} in d) dd=1 ;; D) dd=1 f=1 ;; f) f=1 ;; r) rr=1 ;; esac
+              k=$((k+1))
+            done ;;
           *) nm[nb]=$t; nb=$((nb+1)) ;;
         esac
       done
@@ -720,7 +739,7 @@ r5_local() {  # r5_local SUB DIR ARGS... -> rules 5 and 6 on non-push git subcom
         done
         [ $nb -gt 0 ] && return
       fi
-      deny 5 "git branch -D deletes a branch even if unmerged; use -d, which refuses unless it is merged. After a squash or rebase merge, -D is allowed once gh shows a pull request into the default branch merged at the branch's current tip; otherwise ask the user" ;;
+      deny 5 "git branch -D deletes a branch even if unmerged; use -d, which refuses unless it is merged. After a squash or rebase merge, -D is allowed once gh shows a pull request into the default branch merged at the branch's current tip, run as its own command; otherwise ask the user" ;;
     reset)
       for t; do
         [ "$t" = --hard ] && dirty "$d" &&
@@ -760,6 +779,7 @@ r5_local() {  # r5_local SUB DIR ARGS... -> rules 5 and 6 on non-push git subcom
 }
 
 do_gh() {  # do_gh ARGS... -> rules 1 and 6 on gh subcommands
+  GITCMDS=$((GITCMDS + 1))
   local t ext=0
   for t; do case $t in -R|--repo|-R?*|--repo=*) ext=1 ;; esac; done
   nonopt "-R --repo" "$@"
@@ -846,6 +866,7 @@ recurse() {  # recurse STRING LEVEL: run the parser on a nested shell string
 do_git() {  # do_git LEVEL ARGS-after-git...
   local lvl=$1 gd=$CURDIR t sub
   shift
+  GITCMDS=$((GITCMDS + 1))
   while [ $# -gt 0 ]; do
     t=$1
     case $t in
