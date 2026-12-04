@@ -586,6 +586,21 @@ merged_remote() {
   pr_merged "$d" "$b" "$sha" "${def#refs/remotes/$r/}"
 }
 
+# in_default DIR SHA -> 0 if SHA is in the history of a default branch (RI_DEFS), local or origin's,
+# so deleting a branch at SHA loses nothing (git branch -d also refuses when the branch's upstream is
+# stale). First git or gh command of the tool call only, like pr_merged.
+in_default() {
+  local d=$1 sha=$2 b
+  [ "$GITCMDS" = 1 ] || return 1
+  case $CMD$PATCH in *--git-dir*|*--work-tree*|*GIT_DIR*|*GIT_WORK_TREE*|*GIT_COMMON_DIR*|*GIT_INDEX_FILE*|*GIT_OBJECT_DIRECTORY*|*GIT_NAMESPACE*) return 1 ;; esac
+  for b in $RI_DEFS; do
+    for b in "refs/heads/$b" "refs/remotes/origin/$b"; do
+      is_rev "$d" "$b" && git -C "$d" merge-base --is-ancestor "$sha" "$b" 2>/dev/null && return 0
+    done
+  done
+  return 1
+}
+
 # pr_merged DIR BRANCH SHA DEFAULTS -> 0 if gh, asked from DIR, knows a merged pull request from
 # BRANCH into one of DEFAULTS whose head was SHA: whatever the merge method, everything up to SHA
 # is in the default branch. Anything gh cannot answer counts as not merged.
@@ -735,11 +750,11 @@ r5_local() {  # r5_local SUB DIR ARGS... -> rules 5 and 6 on non-push git subcom
         for t in "${nm[@]}"; do
           case $t in *"$UNK"*|-*|refs/*) sha= ;;
             *) sha=$(git -C "$d" rev-parse -q --verify "refs/heads/$t^{commit}" 2>/dev/null) ;; esac
-          [ -n "$sha" ] && pr_merged "$d" "$t" "$sha" "$RI_DEFS" || { nb=0; break; }
+          [ -n "$sha" ] && { in_default "$d" "$sha" || pr_merged "$d" "$t" "$sha" "$RI_DEFS"; } || { nb=0; break; }
         done
         [ $nb -gt 0 ] && return
       fi
-      deny 5 "git branch -D deletes a branch even if unmerged; use -d, which refuses unless it is merged. After a squash or rebase merge, -D is allowed once gh shows a pull request into the default branch merged at the branch's current tip, run as its own command; otherwise ask the user" ;;
+      deny 5 "git branch -D deletes a branch even if unmerged; use -d, which refuses unless it is merged. -D is allowed, run as its own command, once the tip is in the default branch or gh shows a pull request into the default branch merged at the branch's current tip; otherwise ask the user" ;;
     reset)
       for t; do
         [ "$t" = --hard ] && dirty "$d" &&
