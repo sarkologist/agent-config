@@ -637,51 +637,60 @@ pr_merged() {
 }
 
 r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
-  local d=$1 t skip=0 remote=0 all=0 force=0 lease=0 del=0 dflag=0 tags=0 src dst hit= n=0 main= cl k rname=
+  local d=$1 t skip=0 dd=0 remote=0 all=0 force=0 lease=0 del=0 dflag=0 tags=0 src dst hit= n=0 main= cl k rname=
   shift
   repo_info "$d" || return
   local -a tg srcs
+  # git takes any unambiguous prefix of a long option (--del, --force-with-l=, --pru), so match the
+  # shortest unambiguous prefix; --no-delete turns --delete back off. Words after -- are still the
+  # remote and refspecs.
   for t in "$@"; do
     if [ $skip = 1 ]; then skip=0; continue; fi
-    case $t in
-      --) break ;;
-      --repo) remote=1; skip=1 ;;
-      -o|--push-option|--receive-pack|--exec) skip=1 ;;
-      --repo=*) remote=1 ;;
-      --all|--branches) all=1 ;;
-      --mirror) all=1; force=1 ;;
-      --force-with-lease=?*:*) lease=1 ;;  # explicit expected value: allowed below on a push that only deletes
-      --force|--force-with-lease|--force-with-lease=*|--prune) force=1 ;;
-      --delete) del=1 dflag=1 ;;
-      --tags|--follow-tags) tags=1 ;;
-      --*) ;;
-      -?*)
-        cl=${t#-}; k=0
-        while [ $k -lt ${#cl} ]; do
-          case ${cl:k:1} in
-            f) force=1 ;;
-            d) del=1 dflag=1 ;;
-            o) [ $((k+1)) -eq ${#cl} ] && skip=1; break ;;
-          esac
-          k=$((k+1))
-        done ;;
-      *)
-        if [ $remote = 0 ]; then remote=1 rname=$t; continue; fi
-        case $t in +*) force=1 ;; esac
-        src=${t#+} dst=${t#+}
-        case $dst in
-          *:*)
-            src=${dst%%:*}
-            [ -n "${dst#*:}" ] && dst=${dst#*:} || dst=${dst%%:*}
-            [ -z "$src" ] && [ -n "$dst" ] && del=1 ;;
-        esac
-        case $src$dst in *refs/tags/*) tags=1 ;; esac
-        srcs[n]=$src
-        dst=${dst#refs/heads/}
-        case $dst in HEAD|@) dst=$RI_BRANCH ;; esac
-        tg[n]=$dst; n=$((n+1)) ;;
+    if [ $dd = 0 ]; then
+      case $t in
+        --) dd=1; continue ;;
+        --rep=*|--repo=*) remote=1; continue ;;
+        --rep|--repo) remote=1; skip=1; continue ;;
+        --pu=*|--pus*=*|--rece*=*|--recu*=*|--ex=*|--exe*=*) continue ;;
+        -o|--pu|--pus*|--rece*|--recu*|--ex|--exe*) skip=1; continue ;;
+        --al|--all|--b|--b[r]*) all=1; continue ;;
+        --m|--m[i]*) all=1; force=1; continue ;;
+        --force-w*=?*:*) lease=1; continue ;;  # explicit expected value: allowed below on a push that only deletes
+        --force|--force-w*|--pru*) force=1; continue ;;
+        --de|--del*) dflag=1; continue ;;
+        --no-de|--no-del*) dflag=0; continue ;;
+        --ta|--tag*|--fol*) tags=1; continue ;;
+        --*) continue ;;
+        -?*)
+          cl=${t#-}; k=0
+          while [ $k -lt ${#cl} ]; do
+            case ${cl:k:1} in
+              f) force=1 ;;
+              d) dflag=1 ;;
+              o) [ $((k+1)) -eq ${#cl} ] && skip=1; break ;;
+            esac
+            k=$((k+1))
+          done
+          continue ;;
+      esac
+    fi
+    if [ $remote = 0 ]; then remote=1 rname=$t; continue; fi
+    case $t in +*) force=1 ;; esac
+    src=${t#+} dst=${t#+}
+    case $dst in
+      *:*)
+        src=${dst%%:*}
+        [ -n "${dst#*:}" ] && dst=${dst#*:} || dst=${dst%%:*} ;;
     esac
+    case $src$dst in *refs/tags/*) tags=1 ;; esac
+    srcs[n]=$src
+    dst=${dst#refs/heads/}
+    case $dst in HEAD|@) dst=$RI_BRANCH ;; esac
+    tg[n]=$dst; n=$((n+1))
   done
+  # deleting: --delete as it stands after the last --delete/--no-delete, or any :dst refspec
+  del=$dflag
+  for ((k = 0; k < n; k++)); do [ -n "${srcs[k]}" ] || [ -z "${tg[k]}" ] || del=1; done
   # a lease with an explicit expected value only narrows a push whose every refspec deletes
   if [ $lease = 1 ]; then
     [ $del = 1 ] && [ $n -gt 0 ] || force=1
