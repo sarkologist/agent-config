@@ -19,13 +19,13 @@ Rules for working on this repository. What it holds and how it is wired up is in
 ## This repository
 
 - Reviewer: a fresh subagent (Agent tool) given only the PR number, the diff and what is risky in it, never your reasoning. At most two review rounds; if findings remain after the second, report them in the PR and to the user.
-- Before opening or updating a PR, run the checks against your checkout's own files (the live hooks under `~/.claude/hooks/` are links into the main checkout, not your worktree):
+- Before opening or updating a PR, run the checks on your checkout's own files, by absolute path: the session may still be in the main checkout, and the live hooks under `~/.claude/hooks/` are links into it, not into your worktree.
 
   ```bash
-  bash claude/hooks/git-policy-test.sh
-  bash claude/hooks/checkout-lease-test.sh
+  bash <your checkout>/claude/hooks/git-policy-test.sh
+  bash <your checkout>/claude/hooks/checkout-lease-test.sh
   ```
 
-  `./link.sh` checks the live links, which point into the main checkout: run it there after a merge that adds, moves or renames a linked file (in a worktree it reports the links as `OTHERLINK` and the machine-specific files as `LOCAL`).
+  `./link.sh` checks the live links, which point into the main checkout: after a merge that adds, moves or renames a linked file, run it there and `./link.sh --apply` to create missing links (in a worktree it reports the links as `OTHERLINK` and the machine-specific files as `LOCAL`).
 
-- To change a shared rule, edit `shared/<block>.md` and its copies in this file and in `codex/AGENTS.md` in the same PR; after it merges, paste the block into the other repositories that `shared/targets` lists.
+- To change a shared rule, edit `shared/<block>.md` and every copy of that block in this repository (this file; `codex/AGENTS.md` carries `git-basics`) in the same PR, and run `./shared-check.sh` with a targets file naming your checkout. After it merges, paste the block into the other repositories that `shared/targets` lists.
