@@ -651,8 +651,8 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
         --) dd=1; continue ;;
         --rep=*|--repo=*) remote=1; continue ;;
         --rep|--repo) remote=1; skip=1; continue ;;
-        --pu=*|--pus*=*|--rece*=*|--recu*=*|--ex=*|--exe*=*) continue ;;
-        -o|--pu|--pus*|--rece*|--recu*|--ex|--exe*) skip=1; continue ;;
+        --pu=*|--pus*=*|--rece*=*|--recu*=*|--e=*|--ex*=*) continue ;;
+        -o|--pu|--pus*|--rece*|--recu*|--e|--ex*) skip=1; continue ;;
         --al|--all|--b|--b[r]*) all=1; continue ;;
         --m|--m[i]*) all=1; force=1; continue ;;
         --force-w*=?*:*) lease=1; continue ;;  # explicit expected value: allowed below on a push that only deletes
@@ -676,6 +676,7 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
     fi
     if [ $remote = 0 ]; then remote=1 rname=$t; continue; fi
     case $t in +*) force=1 ;; esac
+    case $t in :|+:) all=1; continue ;; esac  # every matching branch, the default branch among them
     src=${t#+} dst=${t#+}
     case $dst in
       *:*)
@@ -684,7 +685,7 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
     esac
     case $src$dst in *refs/tags/*) tags=1 ;; esac
     srcs[n]=$src
-    dst=${dst#refs/heads/}
+    dst=${dst#refs/heads/}; dst=${dst#heads/}  # git resolves heads/main to refs/heads/main
     case $dst in HEAD|@) dst=$RI_BRANCH ;; esac
     tg[n]=$dst; n=$((n+1))
   done
