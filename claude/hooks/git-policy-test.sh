@@ -45,6 +45,17 @@ set +e
 [ "$(git -C "$T/repo" symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/main ] || { echo "setup: origin/HEAD not set" >&2; exit 2; }
 
 export GIT_POLICY_REPOS=$T/git-policy.repos GIT_POLICY_IMMUTABLE=$T/git-policy.immutable
+# fake gh: `gh pr list --head B ...` prints "SHA BASE" for each "B SHA BASE" line of $T/merged-prs
+export GIT_POLICY_GH=$T/fake-gh
+: > "$T/merged-prs"
+cat > "$T/fake-gh" <<EOF
+#!/bin/sh
+[ "\$1 \$2" = "pr list" ] || exit 1
+while [ \$# -gt 0 ]; do [ "\$1" = --head ] && h=\$2; shift; done
+[ -n "\$h" ] || exit 1
+awk -v h="\$h" '\$1 == h { print \$2 " " \$3 }' "$T/merged-prs"
+EOF
+chmod +x "$T/fake-gh"
 printf '# test allowlist\n%s\n\n%s\n' "$T/repo" "$T/other" > "$GIT_POLICY_REPOS"
 printf '# test immutable\n%s\t%s\n%s\t%s\n' "$T/vault" 'raw/**' "$T/vault" '!raw/my survey paper/**' > "$GIT_POLICY_IMMUTABLE"
 
@@ -225,6 +236,20 @@ run_case deny 5 Bash "$D" "$(sh_ 'git push "$R" --delete merged-b')"
 q git clone "$T/del.git" "$T/del-other"
 q git -C "$T/del-other" switch merged-b && q git -C "$T/del-other" commit --allow-empty -m later && q git -C "$T/del-other" push origin merged-b
 run_case deny 5 Bash "$D" "$(sh_ 'git push origin --delete merged-b')"
+# ...or a pull request into the default branch merged at what the remote has there (squash/rebase)
+q git -C "$D" switch -c squashed-b && q git -C "$D" commit --allow-empty -m sq && q git -C "$D" push origin squashed-b
+q git -C "$D" switch main
+SQ=$(git -C "$D" rev-parse squashed-b)
+run_case deny 5 Bash "$D" "$(sh_ 'git push origin --delete squashed-b')"
+printf 'squashed-b %s other\n' "$SQ" > "$T/merged-prs"
+run_case deny 5 Bash "$D" "$(sh_ 'git push origin --delete squashed-b')"
+printf 'squashed-b %s main\n' "$SQ" > "$T/merged-prs"
+run_case allow "" Bash "$D" "$(sh_ 'git push origin --delete squashed-b')"
+run_case deny 5 Bash "$D" "$(sh_ 'git push origin --delete squashed-b open-b')"
+q git -C "$D" switch squashed-b && q git -C "$D" commit --allow-empty -m after && q git -C "$D" push origin squashed-b
+q git -C "$D" switch main
+run_case deny 5 Bash "$D" "$(sh_ 'git push origin --delete squashed-b')"
+: > "$T/merged-prs"
 run_case allow "" Bash "$F" "$(sh_ 'git push -o ci.skip origin topic')"
 run_case deny 5 Bash "$F" "$(sh_ 'git clean -fd')"
 run_case deny 5 Bash "$F" "$(sh_ 'git clean --force -x')"
@@ -234,6 +259,29 @@ run_case allow "" Bash "$F" "$(sh_ 'git clean -fdn')"
 run_case deny 5 Bash "$F" "$(sh_ 'git branch -D topic')"
 run_case deny 5 Bash "$F" "$(sh_ 'git branch --delete --force topic')"
 run_case allow "" Bash "$F" "$(sh_ 'git branch -d topic')"
+# branch -D: allowed once a pull request into the default branch merged at the branch's tip
+q git -C "$F" switch -c sq && q git -C "$F" commit --allow-empty -m sq && q git -C "$F" switch main
+FSQ=$(git -C "$F" rev-parse sq)
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq')"
+printf 'sq %s main\n' "$FSQ" > "$T/merged-prs"
+run_case allow "" Bash "$F" "$(sh_ 'git branch -D sq')"
+run_case allow "" Bash "$F" "$(sh_ 'git branch --delete --force sq')"
+run_case allow "" Bash "$F" "$(sh_ 'git branch -d -f sq')"
+run_case allow "" Bash / "$(sh_ "git -C $F branch -D sq")"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq topic')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq nonexistent')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D -r sq')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D $B')"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D refs/heads/sq')"
+GIT_POLICY_GH=$T/no-such-gh run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq')"
+printf 'sq %s release\n' "$FSQ" > "$T/merged-prs"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq')"
+printf 'sq %s main\n' "$(git -C "$F" rev-parse main)" > "$T/merged-prs"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq')"
+printf 'other %s main\n' "$FSQ" > "$T/merged-prs"
+run_case deny 5 Bash "$F" "$(sh_ 'git branch -D sq')"
+: > "$T/merged-prs"
 run_case deny 5 Bash "$F" "$(sh_ 'git stash drop')"
 run_case deny 5 Bash "$F" "$(sh_ 'git stash clear')"
 run_case allow "" Bash "$F" "$(sh_ 'git stash pop')"

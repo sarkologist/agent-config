@@ -5,10 +5,12 @@
 #   rule 3 blanket-staging: git add -A/--all/./:/ and git commit -a/--all, in any repo
 #   rule 4 immutable-dir:   Edit/Write/apply_patch/shell writes to paths under immutable globs
 #   rule 5 destructive:     git commands that destroy what git cannot restore, in any repo: force/delete/
-#                           mirror/prune pushes (deleting a remote branch already merged into the remote's
-#                           default branch is allowed); reset --hard, checkout/restore of paths, switch -f over
+#                           mirror/prune pushes; reset --hard, checkout/restore of paths, switch -f over
 #                           uncommitted changes; clean -f; branch -D; stash drop/clear; worktree remove -f;
-#                           filter-branch/filter-repo; reflog expire/delete; gc --prune=now
+#                           filter-branch/filter-repo; reflog expire/delete; gc --prune=now.
+#                           Deleting a branch (branch -D, push --delete) is allowed once nothing would be lost:
+#                           its tip is in the default branch, or a pull request into the default branch merged
+#                           at exactly that tip (so squash and rebase merges count; asks gh)
 #   rule 6 outward:         effects beyond git or a wider audience: git remote add/set-url; tag pushes where
 #                           a workflow runs on tags; gh repo delete/rename/edit --visibility/create --public;
 #                           gh release create/edit/delete/upload; gh workflow run
@@ -24,6 +26,7 @@
 # Env overrides:
 #   GIT_POLICY_REPOS, GIT_POLICY_IMMUTABLE  alternative config paths
 #   GIT_POLICY_CLOUD=1                      force the cloud exception on (testing)
+#   GIT_POLICY_GH                           gh command to ask about merged pull requests (default gh)
 # Cloud exception (rule 2 only): if CLAUDE_CODE_REMOTE or CLAUDE_CODE_CLOUD_SESSION_ID is
 #   non-empty (or GIT_POLICY_CLOUD=1), pushes not targeting the default branch are allowed.
 #
@@ -44,6 +47,7 @@ export LC_ALL=C
 set -f
 
 REPOS_FILE=${GIT_POLICY_REPOS:-$HOME/.claude/hooks/git-policy.repos}
+GH=${GIT_POLICY_GH:-gh}
 IMM_FILE=${GIT_POLICY_IMMUTABLE:-$HOME/.claude/hooks/git-policy.immutable}
 OPC=$'\035'   # prefix of operator tokens (redirections, subshell markers)
 UNK=$'\034'   # stands for text the parser cannot know (command substitution, variables)
@@ -563,6 +567,7 @@ is_rev() { git -C "$1" rev-parse -q --verify "$2^{commit}" >/dev/null 2>&1; }
 # not the possibly stale tracking ref), is in the history of REMOTE's default branch as last
 # fetched: deleting it loses nothing. Not the default branch itself; squash or rebase merges
 # leave the branch's commits out of that history, so those still count as unmerged.
+# A pull request merged at that tip also counts (pr_merged).
 merged_remote() {
   local d=$1 r=$2 b=$3 def sha
   case $r$b in *"$UNK"*|*'*'*) return 1 ;; esac
@@ -574,7 +579,25 @@ merged_remote() {
   case $sha in *"$NL"*) return 1 ;; esac
   sha=${sha%%[[:space:]]*}
   [ -n "$sha" ] || return 1
-  git -C "$d" merge-base --is-ancestor "$sha" "$def" 2>/dev/null
+  git -C "$d" merge-base --is-ancestor "$sha" "$def" 2>/dev/null && return 0
+  pr_merged "$d" "$b" "$sha" "${def#refs/remotes/$r/}"
+}
+
+# pr_merged DIR BRANCH SHA DEFAULTS -> 0 if gh, asked from DIR, knows a merged pull request from
+# BRANCH into one of DEFAULTS whose head was SHA: whatever the merge method, everything up to SHA
+# is in the default branch. Anything gh cannot answer counts as not merged.
+pr_merged() {
+  local d=$1 b=$2 sha=$3 defs=$4 out base
+  case $b$sha in *"$UNK"*) return 1 ;; esac
+  case $b in ''|-*|refs/*) return 1 ;; esac
+  case $sha in *[!0-9a-f]*|'') return 1 ;; esac
+  command -v "$GH" >/dev/null 2>&1 || return 1
+  out=$(cd "$d" 2>/dev/null && "$GH" pr list --head "$b" --state merged --limit 100 \
+    --json headRefOid,baseRefName --jq '.[] | "\(.headRefOid) \(.baseRefName)"' 2>/dev/null) || return 1
+  for base in $defs; do
+    case "$NL$out$NL" in *"$NL$sha $base$NL"*) return 0 ;; esac
+  done
+  return 1
 }
 
 r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
@@ -678,13 +701,26 @@ r5_local() {  # r5_local SUB DIR ARGS... -> rules 5 and 6 on non-push git subcom
       for t; do case $t in --force) f=1 ;; --*) ;; -*f*) f=1 ;; esac; done
       [ $f = 1 ] && deny 5 "git clean -f deletes untracked files, which git cannot restore; ask the user" ;;
     branch)
+      local rr=0 sha nb=0
+      local -a nm
       for t; do
         case $t in
-          --delete|-d) dd=1 ;; --force|-f) f=1 ;;
-          --*) ;; -*D*) deny 5 "git branch $t deletes a branch even if unmerged; use -d, or ask the user"; return ;;
+          --delete|-d) dd=1 ;; --force|-f) f=1 ;; --remotes|-r) rr=1 ;;
+          --*) ;;
+          -*) case $t in *D*) dd=1 f=1 ;; esac; case $t in *r*) rr=1 ;; esac ;;
+          *) nm[nb]=$t; nb=$((nb+1)) ;;
         esac
       done
-      [ $dd = 1 ] && [ $f = 1 ] && deny 5 "git branch --delete --force deletes a branch even if unmerged; use -d, or ask the user" ;;
+      [ $dd = 1 ] && [ $f = 1 ] || return
+      if [ $rr = 0 ] && [ $nb -gt 0 ]; then
+        for t in "${nm[@]}"; do
+          case $t in *"$UNK"*|-*|refs/*) sha= ;;
+            *) sha=$(git -C "$d" rev-parse -q --verify "refs/heads/$t^{commit}" 2>/dev/null) ;; esac
+          [ -n "$sha" ] && pr_merged "$d" "$t" "$sha" "$RI_DEFS" || { nb=0; break; }
+        done
+        [ $nb -gt 0 ] && return
+      fi
+      deny 5 "git branch -D deletes a branch even if unmerged; use -d, which refuses unless it is merged. After a squash or rebase merge, -D is allowed once gh shows a pull request into the default branch merged at the branch's current tip; otherwise ask the user" ;;
     reset)
       for t; do
         [ "$t" = --hard ] && dirty "$d" &&
