@@ -17,6 +17,7 @@ jobs:
         # Ubuntu: bash 5 and GNU tools, as in Linux cloud sessions.
         os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,14 +29,19 @@ jobs:
 
   shared-blocks:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: shared blocks match this repository's copies
         # Only this repository's own copies: the default shared/targets names other local checkouts.
+        # Keep these lines in step with the copies AGENTS.md lists under "To change a shared rule".
         run: |
           targets=$RUNNER_TEMP/targets
           printf '%s\t-\tgit-basics pr-workflow\n' "$GITHUB_WORKSPACE" > "$targets"
           printf '%s\t-\tgit-basics\n' "$GITHUB_WORKSPACE/codex" >> "$targets"
           ./shared-check.sh "$targets"
+      - name: shared-check fails on an empty targets file
+        run: |
+          if ./shared-check.sh /dev/null; then echo "shared-check passed with no targets"; exit 1; fi

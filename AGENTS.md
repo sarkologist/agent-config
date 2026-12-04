@@ -33,4 +33,4 @@ Rules for working on this repository. What it holds and how it is wired up is in
 
   `./link.sh` checks the live links, which point into the main checkout: after a merge that adds, moves or renames a linked file, run it there and `./link.sh --apply` to create missing links (in a worktree it reports the links as `OTHERLINK` and the machine-specific files as `LOCAL`).
 
-- To change a shared rule, edit `shared/<block>.md` and every copy of that block in this repository (this file; `codex/AGENTS.md` carries `git-basics`) in the same PR, and run `./shared-check.sh` with a targets file naming your checkout. After it merges, paste the block into the other repositories that `shared/targets` lists.
+- To change a shared rule, edit `shared/<block>.md` and every copy of that block in this repository (this file; `codex/AGENTS.md` carries `git-basics`) in the same PR, adding any new copy to the targets lines in `.github/workflows/checks.yml`, and run `./shared-check.sh` with a targets file naming your checkout. After it merges, paste the block into the other repositories that `shared/targets` lists.
