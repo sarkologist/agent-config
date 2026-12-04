@@ -26,6 +26,6 @@ Rules for working on this repository. What it holds and how it is wired up is in
   bash claude/hooks/checkout-lease-test.sh
   ```
 
-  `./link.sh` checks the live links, which point into the main checkout: run it there after a merge that adds, moves or renames a linked file (in a worktree it reports every link as `OTHERLINK`).
+  `./link.sh` checks the live links, which point into the main checkout: run it there after a merge that adds, moves or renames a linked file (in a worktree it reports the links as `OTHERLINK` and the machine-specific files as `LOCAL`).
 
 - To change a shared rule, edit `shared/<block>.md` and its copies in this file and in `codex/AGENTS.md` in the same PR; after it merges, paste the block into the other repositories that `shared/targets` lists.

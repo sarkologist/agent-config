@@ -2,4 +2,5 @@
 # ~ allowed. Each block sits between <!-- shared:NAME --> and <!-- /shared:NAME --> in <dir>/AGENTS.md.
 # Copy to shared/targets (not tracked).
 ~/code/agent-config/codex	-	git-basics
+~/code/agent-config	origin/main	git-basics pr-workflow
 ~/code/some-repo	origin/main	git-basics pr-workflow
