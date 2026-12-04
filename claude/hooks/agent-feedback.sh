@@ -12,8 +12,8 @@
 #   {ts, kind, subject, note, suggestion, command?, session, agent, cwd}
 # session: $AGENT_FEEDBACK_SESSION, else $CLAUDE_CODE_SESSION_ID. cwd: $AGENT_FEEDBACK_CWD, else $PWD.
 # command: $AGENT_FEEDBACK_COMMAND, set by the hooks to the refused command or path.
-# Credentials in URLs (://user:token@), key=value secrets and common token shapes are replaced by
-# REDACTED, and the log is readable by its owner only; still, the log is private: never paste raw
+# Credentials (in URLs, key=value, --password VALUE, -u user:pass, Bearer, JWTs, known token
+# prefixes) are replaced by REDACTED, and the log is readable by its owner only; still, the log is private: never paste raw
 # entries anywhere public.
 # feedback/interview.sh in agent-config reads the log and interviews the sessions it names.
 #
@@ -27,18 +27,30 @@ usage() { echo "usage: agent-feedback.sh <rule|harness> \"<which rule or part>\"
 case $1 in rule|harness|denial) ;; *) usage ;; esac
 command -v jq >/dev/null 2>&1 || { echo "agent-feedback: jq not found; not logged" >&2; exit 1; }
 
+# red: the redactions, in order: URL credentials (up to the last @ before the path), key=value and
+# "key": "value" secrets whose key contains token/password/secret/api key/access key, the same as
+# --flag value, curl -u user:pass, Bearer/Basic credentials, JWTs, and known token prefixes.
+read -r -d '' PROG <<'JQ'
+def red:
+  gsub("://[^/\\s]+@"; "://REDACTED@")
+  | gsub("(?<k>[A-Za-z0-9_-]*(token|password|passwd|secret|api[_-]?key|access[_-]?key)[A-Za-z0-9_-]*[\"']?\\s*[=:]\\s*[\"']?)[^\\s&\"',;}]+"; "\(.k)REDACTED"; "i")
+  | gsub("(?<k>--(password|passwd|token|secret|api[_-]?key)\\s+)[^\\s-]\\S*"; "\(.k)REDACTED"; "i")
+  | gsub("(?<k>(^|\\s)-u\\s*[^\\s:]+:)\\S+"; "\(.k)REDACTED")
+  | gsub("(?<k>(bearer|basic)\\s+)[A-Za-z0-9._~+/=-]{6,}"; "\(.k)REDACTED"; "i")
+  | gsub("eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+"; "REDACTED")
+  | gsub("(?<![A-Za-z0-9])(gh[pousr]_|github_pat_|xox[abprs]-|sk-|AKIA|AIza)[A-Za-z0-9_-]{8,}"; "REDACTED");
+{ts: $ts, kind: $kind, subject: ($subject | red)[0:300], note: ($note | red)[0:1500],
+ suggestion: ($suggestion | red)[0:1000]}
++ (if $command == "" then {} else {command: ($command | red)[0:500]} end)
++ {session: $session, agent: $agent, cwd: $cwd}
+JQ
+
 line=$(jq -nc \
   --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg kind "$1" --arg subject "$2" --arg note "$3" \
   --arg suggestion "${4:-}" --arg command "${AGENT_FEEDBACK_COMMAND:-}" \
   --arg session "${AGENT_FEEDBACK_SESSION:-${CLAUDE_CODE_SESSION_ID:-}}" \
-  --arg agent "${AI_AGENT:-}" --arg cwd "${AGENT_FEEDBACK_CWD:-$PWD}" '
-  def red: gsub("://[^/@\\s]+@"; "://REDACTED@")
-    | gsub("(?<k>(token|password|passwd|secret|api[_-]?key)[\"'"'"']?\\s*[=:]\\s*)[^\\s&\"'"'"']+"; "\(.k)REDACTED"; "i")
-    | gsub("(gh[pousr]_|github_pat_|xox[abprs]-|sk-|AKIA|AIza)[A-Za-z0-9_-]{8,}"; "REDACTED");
-  {ts: $ts, kind: $kind, subject: ($subject | red)[0:300], note: ($note | red)[0:1500],
-   suggestion: ($suggestion | red)[0:1000]}
-  + (if $command == "" then {} else {command: ($command | red)[0:500]} end)
-  + {session: $session, agent: $agent, cwd: $cwd}') || { echo "agent-feedback: could not build the entry; not logged" >&2; exit 1; }
+  --arg agent "${AI_AGENT:-}" --arg cwd "${AGENT_FEEDBACK_CWD:-$PWD}" "$PROG") \
+  || { echo "agent-feedback: could not build the entry; not logged" >&2; exit 1; }
 
 umask 077
 mkdir -p "$(dirname "$LOG")" 2>/dev/null

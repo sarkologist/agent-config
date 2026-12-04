@@ -59,6 +59,12 @@ check "entry has kind, subject, note, suggestion, session, cwd" \
 out=$(AGENT_FEEDBACK_SESSION=s0 fb rule s "set-url https://x-access-token:ghp_abcdefghijklmnop1234@github.com/a/b; api_key=XYZ987 password: hunter2 sk-ant-api03-aaaaaaaaaaaa")
 red=$(tail -n 1 "$AGENT_FEEDBACK_LOG" | jq -r .note)
 check "credentials are redacted" sh -c "case \"\$1\" in *ghp_*|*XYZ987*|*hunter2*|*api03*|*x-access-token*) false ;; *://REDACTED@*api_key=REDACTED*) true ;; *) false ;; esac" _ "$red"
+fb rule s '{"token": "abc123x"} password='"'"'hunter2'"'"' AWS_SECRET_ACCESS_KEY=wJalrXU Bearer eyJhbGciOi1234 --password hunter4 -u admin:s3cretpw https://u:p@ss@host/x' >/dev/null
+red=$(tail -n 1 "$AGENT_FEEDBACK_LOG" | jq -r .note)
+check "quoted, flag, Bearer and -u credentials are redacted" sh -c "case \"\$1\" in *abc123x*|*hunter*|*wJalr*|*eyJ*|*s3cret*|*ss@host*) false ;; *) true ;; esac" _ "$red"
+fb rule s "task-runner-fix risk-assessment ask-before-merge secret-scanning" >/dev/null
+check "ordinary words are left alone" [ "$(tail -n 1 "$AGENT_FEEDBACK_LOG" | jq -r .note)" = "task-runner-fix risk-assessment ask-before-merge secret-scanning" ]
+sed -i.bak '$d' "$AGENT_FEEDBACK_LOG" && sed -i.bak '$d' "$AGENT_FEEDBACK_LOG" && rm -f "$AGENT_FEEDBACK_LOG.bak"
 check "the log is readable by its owner only" sh -c "ls -l '$AGENT_FEEDBACK_LOG' | grep -q '^-rw-------'"
 sed -i.bak '$d' "$AGENT_FEEDBACK_LOG" && rm -f "$AGENT_FEEDBACK_LOG.bak"
 check "no command field unless a hook sets it" [ "$(tail -n 1 "$AGENT_FEEDBACK_LOG" | jq 'has("command")')" = false ]
@@ -88,14 +94,14 @@ check "books nothing, runs nothing, marks nothing" \
 
 echo "== run"
 out=$("$SH" "$IV" run 2>&1)
-f=$(ls "$T"/state/interviews/*/s1.md 2>/dev/null)
+f=$(ls "$T"/state/interviews/*/s1-*.md 2>/dev/null)
 check "interviews s1 into a file" [ -n "$f" ]
 check "the file holds the answer and the entries summary" sh -c "grep -q 'ANSWER from the fork' '$f' && grep -q '1 rule: AGENTS.md: stage explicit paths' '$f'"
 check "claude resumed a fork, unsaved, without tools or MCP servers" \
   sh -c "tr '\n' ' ' < '$T/claude-calls' | grep -qF 'ARG[-p] ARG[--resume] ARG[s1] ARG[--fork-session] ARG[--no-session-persistence] ARG[--strict-mcp-config] ARG[--tools] ARG[] STDIN:'"
 check "ran in the state folder under the pace job" has "$T/claude-calls" "CALL cwd=$(cd "$T/state" && pwd -P) job=agent-feedback-interviews"
 check "the prompt, on stdin, carries the questions and s1's entries only" \
-  sh -c "sed -n '/^STDIN:/,\$p' '$T/claude-calls' > '$T/stdin' && grep -qF '## Harness' '$T/stdin' && grep -qF 'had to list 40 files' '$T/stdin' && ! grep -qF 's2 note' '$T/stdin' && ! grep -q '^ARG\[.*Harness' '$T/claude-calls'"
+  sh -c "sed -n '/^STDIN:/,\$p' '$T/claude-calls' > '$T/stdin' && grep -qF '## Harness' '$T/stdin' && grep -qF 'had to list 40 files' '$T/stdin' && ! grep -qF 's2 note' '$T/stdin'"
 rm -f "$T/claude-calls"; AGENT_FEEDBACK_SESSION=s7 fb rule r "s7 note" >/dev/null; transcript s7 old
 INTERVIEW_MODEL=haiku "$SH" "$IV" run >/dev/null 2>&1
 check "with a model set, the arguments still end in --tools ''" \
@@ -122,7 +128,7 @@ rm -f "$T/pace-refuses"; touch "$T/claude-fails"
 "$SH" "$IV" run --max 1 >/dev/null 2>&1
 check "--max 1 interviews one session" [ "$(grep -c '^CALL' "$T/claude-calls")" = 1 ]
 check "a failed interview is marked failed with its output" \
-  sh -c "grep -qE '^s[45]	failed	' '$T/state/done' && grep -l 'Interview failed (exit 1)' '$T'/state/interviews/*/s[45].md | grep -q . && grep -q boom '$T'/state/interviews/*/s[45].md"
+  sh -c "grep -qE '^s[45]	failed	' '$T/state/done' && grep -l 'Interview failed (exit 1)' '$T'/state/interviews/*/s[45]-*.md | grep -q . && grep -q boom '$T'/state/interviews/*/s[45]-*.md && ! ls '$T'/state/interviews/*/*.part '$T'/state/interviews/*/*.tmp >/dev/null 2>&1"
 "$SH" "$IV" run --max 5 >/dev/null 2>&1
 check "a failed session is retried once" [ "$(grep -cE '^s[45]	failed' "$T/state/done")" = 3 ]
 rm -f "$T/claude-fails" "$T/claude-calls"
@@ -134,7 +140,8 @@ out=$(PACE_BIN=$T/no-such-pace "$SH" "$IV" run 2>&1); rc=$?
 check "missing pace stops the run" sh -c "[ $rc = 2 ] && echo \"\$1\" | grep -q 'pace not found' && ! grep -q '^s8	' '$T/state/done'" _ "$out"
 PACE_BIN=$T/no-such-pace "$SH" "$IV" run --no-pace >/dev/null 2>&1
 check "--no-pace runs without a booking" grep -q '^s8	interviewed' "$T/state/done"
-check "--reserve must be a number" sh -c "! '$SH' '$IV' run --reserve lots 2>/dev/null"
+check "--reserve must be a number" sh -c "! '$SH' '$IV' run --reserve lots 2>/dev/null && ! '$SH' '$IV' run --reserve 1.2.3 2>/dev/null"
+check "INTERVIEW_MIN_AGE_MIN must be a number" sh -c "! INTERVIEW_MIN_AGE_MIN=soon '$SH' '$IV' run --dry-run 2>/dev/null"
 
 echo "== digest"
 out=$("$SH" "$IV" digest-input)

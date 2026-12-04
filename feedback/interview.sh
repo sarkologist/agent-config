@@ -7,7 +7,8 @@
 #       --strict-mcp-config --tools ""), so it answers with its full context while the original
 #       session is neither changed nor saved over, with no built-in tools and no MCP servers (settings
 #       hooks still run). The questions are interview-prompt.md, followed by the session's own log
-#       entries, sent on stdin. Answers go to $STATE/interviews/<date>/<session>.md.
+#       entries, sent on stdin. Answers go to $STATE/interviews/<date>/<session>-<time>.md, written
+#       only when the interview ends, so a killed run leaves no half file.
 #       Skips sessions whose transcript changed in the last $INTERVIEW_MIN_AGE_MIN minutes (still
 #       running). Books budget first: pace reserve agent-feedback-interviews PCT (default 5), released
 #       at exit; stops if pace refuses or is missing (--no-pace runs without a booking). --max
@@ -39,6 +40,7 @@ CLAUDE=${CLAUDE_BIN:-claude}
 PACE=${PACE_BIN:-pace}
 MIN_AGE=${INTERVIEW_MIN_AGE_MIN:-60}
 TIMEOUT=${INTERVIEW_TIMEOUT:-900}
+case $MIN_AGE$TIMEOUT in *[!0-9]*|'') echo "interview.sh: INTERVIEW_MIN_AGE_MIN and INTERVIEW_TIMEOUT must be numbers" >&2; exit 2 ;; esac
 JOB=agent-feedback-interviews
 DONE=$STATE/done
 
@@ -68,7 +70,7 @@ cmd_run() {
     shift
   done
   case $max in ''|*[!0-9]*) die "--max needs a number" ;; esac
-  case $pct in ''|*[!0-9.]*) die "--reserve needs a number" ;; esac
+  printf '%s' "$pct" | grep -Eq '^[0-9]+([.][0-9]+)?$' || die "--reserve needs a number"
 
   # sessions by number of entries, most first; only plain ids (they become file names and arguments)
   local ids id t todo= ntodo=0 nactive=0 nmissing=0
@@ -107,7 +109,7 @@ cmd_run() {
   mkdir -p "$STATE/interviews/$day"
   for id in $todo; do
     t=$(transcript "$id")
-    out=$STATE/interviews/$day/$id.md
+    out=$STATE/interviews/$day/$id-$(date -u +%H%M%S).md
     prompt="$(cat "$HERE/interview-prompt.md")
 
 ## Entries logged in this session
@@ -122,16 +124,16 @@ $(entries | jq -c --arg s "$id" 'select(.session == $s) | del(.session, .agent)'
       echo "- cwd: $(entries | jq -r --arg s "$id" 'select(.session == $s) | .cwd' | sort -u | tr '\n' ' ')"
       echo "- entries: $(entries | jq -r --arg s "$id" 'select(.session == $s) | "\(.kind): \(.subject)"' | sort | uniq -c | sed 's/^ *//' | tr '\n' ';')"
       echo
-    } > "$out"
+    } > "$out.part"
     # The prompt goes on stdin: --tools takes several values and would swallow a prompt argument.
     printf '%s\n' "$prompt" | ( cd "$STATE" && PACE_JOB=$JOB perl -e 'alarm shift; exec @ARGV or exit 127' "$TIMEOUT" \
         "$CLAUDE" -p --resume "$id" --fork-session --no-session-persistence --strict-mcp-config \
-        ${model[@]+"${model[@]}"} --tools "" ) >> "$out.tmp" 2>&1
+        ${model[@]+"${model[@]}"} --tools "" ) > "$out.tmp" 2>&1
     rc=$?
     if [ $rc = 0 ] && [ -s "$out.tmp" ]; then
-      cat "$out.tmp" >> "$out"; mark "$id" interviewed; n_ok=$((n_ok + 1)); echo "interviewed $id -> $out"
+      cat "$out.tmp" >> "$out.part"; mv -f "$out.part" "$out"; mark "$id" interviewed; n_ok=$((n_ok + 1)); echo "interviewed $id -> $out"
     else
-      { echo "Interview failed (exit $rc):"; echo; sed 's/^/    /' "$out.tmp"; } >> "$out"
+      { echo "Interview failed (exit $rc):"; echo; sed 's/^/    /' "$out.tmp"; } >> "$out.part"; mv -f "$out.part" "$out"
       mark "$id" failed; n_fail=$((n_fail + 1)); echo "FAILED $id (exit $rc) -> $out"
     fi
     rm -f "$out.tmp"
