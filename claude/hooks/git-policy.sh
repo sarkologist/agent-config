@@ -10,7 +10,8 @@
 #                           filter-branch/filter-repo; reflog expire/delete; gc --prune=now.
 #                           Deleting a branch (branch -D, push --delete) is allowed once nothing would be lost:
 #                           its tip is in the default branch, or a pull request into the default branch merged
-#                           at exactly that tip (so squash and rebase merges count; asks gh)
+#                           at exactly that tip (so squash and rebase merges count; asks gh). A push that
+#                           only deletes may carry --force-with-lease=<ref>:<sha>, which narrows it further
 #   rule 6 outward:         effects beyond git or a wider audience: git remote add/set-url; tag pushes where
 #                           a workflow runs on tags; gh repo delete/rename/edit --visibility/create --public;
 #                           gh release create/edit/delete/upload; gh workflow run
@@ -636,7 +637,7 @@ pr_merged() {
 }
 
 r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
-  local d=$1 t skip=0 remote=0 all=0 force=0 del=0 dflag=0 tags=0 src dst hit= n=0 main= cl k rname=
+  local d=$1 t skip=0 remote=0 all=0 force=0 lease=0 del=0 dflag=0 tags=0 src dst hit= n=0 main= cl k rname=
   shift
   repo_info "$d" || return
   local -a tg srcs
@@ -649,6 +650,7 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
       --repo=*) remote=1 ;;
       --all|--branches) all=1 ;;
       --mirror) all=1; force=1 ;;
+      --force-with-lease=?*:*) lease=1 ;;  # explicit expected value: allowed below on a push that only deletes
       --force|--force-with-lease|--force-with-lease=*|--prune) force=1 ;;
       --delete) del=1 dflag=1 ;;
       --tags|--follow-tags) tags=1 ;;
@@ -680,7 +682,12 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
         tg[n]=$dst; n=$((n+1)) ;;
     esac
   done
-  [ $force = 1 ] && deny 5 "git push with --force/--force-with-lease/+refspec/--mirror/--prune overwrites or removes remote history; ask the user"
+  # a lease with an explicit expected value only narrows a push whose every refspec deletes
+  if [ $lease = 1 ]; then
+    [ $del = 1 ] && [ $n -gt 0 ] || force=1
+    for ((k = 0; k < n; k++)); do [ $dflag = 1 ] || [ -z "${srcs[k]}" ] || force=1; done
+  fi
+  [ $force = 1 ] && deny 5 "git push with --force/--force-with-lease/+refspec/--mirror/--prune overwrites or removes remote history (--force-with-lease=<ref>:<sha> is allowed only on a push that only deletes); ask the user"
   if [ $del = 1 ]; then
     [ $n = 0 ] && deny 5 "git push --delete/:ref deletes a remote ref; ask the user"
     for ((k = 0; k < n; k++)); do

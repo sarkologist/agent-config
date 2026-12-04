@@ -234,6 +234,19 @@ run_case deny 5 Bash "$D" "$(sh_ 'git push origin --delete v1')"
 run_case deny 5 Bash "$D" "$(sh_ 'git push origin :refs/tags/v1')"
 run_case deny 5 Bash "$D" "$(sh_ 'git push --delete')"
 run_case deny 5 Bash "$D" "$(sh_ 'git push "$R" --delete merged-b')"
+# a lease with an explicit expected value narrows a push that only deletes; nothing else
+MB=$(git -C "$D" rev-parse merged-b)
+run_case allow "" Bash "$D" "$(sh_ "git push --force-with-lease=refs/heads/merged-b:$MB origin --delete merged-b")"
+run_case allow "" Bash "$D" "$(sh_ "git push --force-with-lease=merged-b:$MB origin :merged-b")"
+run_case deny 5 Bash "$D" "$(sh_ "git push --force-with-lease=refs/heads/open-b:$MB origin --delete open-b")"
+run_case deny 5 Bash "$D" "$(sh_ 'git push --force-with-lease origin --delete merged-b')"
+run_case deny 5 Bash "$D" "$(sh_ 'git push --force-with-lease=merged-b origin --delete merged-b')"
+run_case deny 5 Bash "$D" "$(sh_ "git push --force-with-lease=merged-b:$MB origin merged-b")"
+run_case deny 5 Bash "$D" "$(sh_ "git push --force-with-lease=main:$MB origin main")"
+run_case deny 5 Bash "$D" "$(sh_ "git push --force-with-lease=merged-b:$MB origin :merged-b open-b")"
+run_case deny 5 Bash "$D" "$(sh_ "git push --force-with-lease=merged-b:$MB --force origin --delete merged-b")"
+run_case deny 5 Bash "$D" "$(sh_ "git push --force-with-lease=merged-b:$MB -f origin --delete merged-b")"
+run_case deny 5 Bash "$D" "$(sh_ "git push --force-with-lease=merged-b:$MB origin")"
 # the remote's branch moved on since the last fetch: what's there now decides
 q git clone "$T/del.git" "$T/del-other"
 q git -C "$T/del-other" switch merged-b && q git -C "$T/del-other" commit --allow-empty -m later && q git -C "$T/del-other" push origin merged-b
@@ -247,6 +260,7 @@ printf 'squashed-b %s other\n' "$SQ" > "$T/merged-prs"
 run_case deny 5 Bash "$D" "$(sh_ 'git push origin --delete squashed-b')"
 printf 'squashed-b %s main\n' "$SQ" > "$T/merged-prs"
 run_case allow "" Bash "$D" "$(sh_ 'git push origin --delete squashed-b')"
+run_case allow "" Bash "$D" "$(sh_ "git push --force-with-lease=refs/heads/squashed-b:$SQ origin --delete squashed-b")"
 run_case deny 5 Bash "$D" "$(sh_ 'git push origin --delete squashed-b open-b')"
 q git -C "$D" switch squashed-b && q git -C "$D" commit --allow-empty -m after && q git -C "$D" push origin squashed-b
 q git -C "$D" switch main
