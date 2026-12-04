@@ -11,8 +11,9 @@ R=$(cd "$(dirname "$0")" && pwd)
 TARGETS=${1:-$R/shared/targets}
 bad=0 n=0
 
-while IFS=$'\t' read -r dir ref blocks; do
+while IFS=$'\t' read -r dir ref blocks || [ -n "$dir" ]; do   # || keeps an unterminated last line
   case $dir in ''|'#'*) continue ;; esac
+  [ -n "$blocks" ] || { echo "BADLINE  $dir: want DIR<TAB>REF<TAB>BLOCKS"; bad=1; continue; }
   dir=${dir/#\~/$HOME}
   if [ "$ref" = - ]; then text=$(cat "$dir/AGENTS.md" 2>/dev/null) || text=
   else text=$(git -C "$dir" show "$ref:AGENTS.md" 2>/dev/null) || text=

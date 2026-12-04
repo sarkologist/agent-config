@@ -44,4 +44,5 @@ jobs:
           ./shared-check.sh "$targets"
       - name: shared-check fails on an empty targets file
         run: |
-          if ./shared-check.sh /dev/null; then echo "shared-check passed with no targets"; exit 1; fi
+          out=$(./shared-check.sh /dev/null) && { echo "shared-check passed with no targets"; exit 1; }
+          printf '%s\n' "$out" | grep -q '^NOTHING'
