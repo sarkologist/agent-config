@@ -12,8 +12,9 @@ under, the rules they share, and the checks that keep the setup honest.
   so nothing to forget. 31 tests.
 - **Agent feedback** collects what agents run into, so rules and the harness improve from what they
   hit instead of what I guess. Hooks log every refusal; agents log rules that were unclear, conflicting
-  or bent, and harness gaps, with one command (`agent-feedback.sh`); a weekly task resumes a fork of
-  each session that logged something, asks it what happened and what would have helped, and opens a
+  or bent, and harness gaps, with one command (`agent-feedback.sh`); a weekly scan of the transcripts
+  adds what no agent reports (the user interrupting, rejecting a tool call or correcting it; runs of
+  failed tool calls); a weekly task resumes a fork of each session that logged or showed something, asks it what happened and what would have helped, and opens a
   pull request with the changes it supports. See `feedback/`.
 - **`shared/`** holds rule blocks that several repositories' `AGENTS.md` carry verbatim, with a drift
   check, because cloud sessions read only the repository's own file.
@@ -30,7 +31,7 @@ that `./link.sh` checks against it.
 | `claude/hooks/git-policy.sh` | file link | Claude Code PreToolUse hook, via `~/.claude/settings.json` |
 | `claude/hooks/git-policy-test.sh` | file link | run by hand |
 | `claude/hooks/checkout-lease.sh` (+ `-test.sh`) | file link | Claude Code PreToolUse and SessionEnd hook: refuses a second session's edits in a checkout another session changed in the last 20 minutes |
-| `claude/hooks/agent-feedback.sh` | file link | agents (rule in `codex/AGENTS.md`) and both hooks: appends to `~/.claude/state/agent-feedback.jsonl` |
+| `claude/hooks/agent-feedback.sh` | file link | agents (rule in `codex/AGENTS.md`), both hooks and `feedback/interview.sh`: appends to `~/.claude/state/agent-feedback.jsonl` |
 | `claude/CLAUDE.md` | file link | Claude Code; imports `~/.codex/AGENTS.md` |
 | `codex/AGENTS.md` | file link | Codex, and Claude Code through that import |
 | `codex/rules/` | directory link | Codex (ignores a symlinked `.rules` file). Only `policy.rules`, the forbidden commands, is tracked; Codex appends every "always allow" approval to `default.rules` in the same folder, which is ignored. |
@@ -45,7 +46,10 @@ Records of who holds which checkout live in `~/.claude/state/checkout-leases/` (
 `feedback/` is not linked; the weekly task runs it from the main checkout. `interview.sh` interviews
 each logged session once, through `claude -p --resume <id> --fork-session --no-session-persistence
 --strict-mcp-config --tools ""`: the fork has the session's whole context, no built-in tools and no
-MCP servers, and it leaves the original untouched and writes no new transcript. `interview-prompt.md` holds the questions, `weekly.md` the task's
+MCP servers, and it leaves the original untouched and writes no new transcript. `interview.sh scan` reads
+each transcript changed in the past week once (it records how far it read) and logs its findings as
+`signal` entries; the weekly task reads what the user typed and flags the sessions where they corrected
+the agent (`interview.sh flag`). `interview-prompt.md` holds the questions, `weekly.md` the task's
 steps. Its state (who was interviewed, the answers, the digests) lives in
 `~/.claude/state/agent-feedback/`. Cloud and Codex sessions have no transcript here, so their entries
 reach the digest uninterviewed; a cloud session cannot write the log at all and reports in its final
