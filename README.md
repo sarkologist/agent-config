@@ -51,12 +51,15 @@ steps. Its state (who was interviewed, the answers, the digests) lives in
 reach the digest uninterviewed; a cloud session cannot write the log at all and reports in its final
 message instead.
 
-**Codex does not run the git-policy hook.** `~/.codex/hooks.json` points at it, yet in `codex exec` on
-2026-12-02 a `git add -A` went through, with the real file as well as the link, and no Codex session log
-contains a git-policy denial. Likely cause, not confirmed: `[hooks.state]` in `~/.codex/config.toml`
-records a trusted hash for one project hook only, not this one, so Codex may be waiting for it to be
-reviewed and trusted. `codex/rules/policy.rules` forbids force pushes, blanket staging,
-`git clean -fd` and `git branch -D`; nothing else in the hook applies there.
+**Codex runs the git-policy hook only once it is trusted.** Codex skips a hook from `~/.codex/hooks.json`
+until it has been reviewed and trusted (at the interactive CLI's startup prompt, or `/hooks`); until
+then only `codex/rules/policy.rules` applied, and a `git add -A` went through in `codex exec`
+(2026-12-02). Trust is kept in `~/.codex/config.toml` under `[hooks.state]`, as a hash of the hook's
+entry in `hooks.json` (event, matcher, command), not of the script: editing `git-policy.sh` keeps it
+trusted, but any change to `hooks.json` needs a new review, and until then Codex skips the hook with a
+startup warning that a `codex exec` started by another agent shows to no one. After changing
+`hooks.json`, start `codex` once and trust it again. Trusted 2026-12-05 and confirmed by live denials in
+`codex exec`: `git reset --hard` (rule 5) and an `apply_patch` into an immutable folder (rule 4).
 
 ## Machine-specific files
 
