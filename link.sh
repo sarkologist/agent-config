@@ -16,7 +16,7 @@
 #   Claude Code: hook scripts and their config, CLAUDE.md                     -> file links work
 #   Codex: AGENTS.md                                                          -> file link works
 #   Codex: rules/*.rules, skills/<name>/SKILL.md   file link silently IGNORED -> link the directory
-#   Codex: hooks.json                     untestable while the hook is untrusted in Codex -> copy
+#   Codex: hooks.json                     untested; a link keeps the path, so trust should hold -> copy
 #   Claude scheduled tasks: SKILL.md      file AND directory links read as empty -> copy, kept in
 #                                         the project the task serves, which checks it
 set -u

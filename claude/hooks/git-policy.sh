@@ -37,14 +37,8 @@
 # Always exits 0; internal errors (bad JSON, missing git/jq) allow silently.
 # Also handles MultiEdit/NotebookEdit and Codex shell tools named shell/local_shell/exec_command.
 #
-# Claude, ~/.claude/settings.json:
-#   "hooks": { "PreToolUse": [
-#     { "matcher": "Bash",       "hooks": [ { "type": "command", "command": "~/.claude/hooks/git-policy.sh" } ] },
-#     { "matcher": "Edit|Write", "hooks": [ { "type": "command", "command": "~/.claude/hooks/git-policy.sh" } ] } ] }
-# Codex, ~/.codex/hooks.json (same shape; matcher Edit|Write maps to apply_patch):
-#   { "hooks": { "PreToolUse": [
-#     { "matcher": "Bash",       "hooks": [ { "type": "command", "command": "~/.claude/hooks/git-policy.sh" } ] },
-#     { "matcher": "Edit|Write", "hooks": [ { "type": "command", "command": "~/.claude/hooks/git-policy.sh" } ] } ] } }
+# Registration: reference/claude-settings.example.json (Claude Code) and codex/hooks.example.json
+# (Codex; matcher Edit|Write covers apply_patch). Codex runs it only while trusted: see README.
 
 export LC_ALL=C
 set -f
