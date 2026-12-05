@@ -8,6 +8,7 @@ SH=${CHECKOUT_LEASE_TEST_SHELL:-/bin/bash}
 TD=${TMPDIR:-/tmp}
 T=$(mktemp -d "${TD%/}/checkout-lease-test.XXXXXX") || exit 2
 export CHECKOUT_LEASE_DIR=$T/leases CHECKOUT_LEASE_TTL=1200
+export AGENT_FEEDBACK_LOG=$T/feedback.jsonl   # refusals are logged here, never to the real log
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
@@ -61,6 +62,11 @@ run allow "B edits in a worktree of the same repo" "$(ed B Edit "$WT" "$WT/a.txt
 run deny  "A is now refused in B's worktree" "$(ed A Edit "$WT" "$WT/a.txt")"
 run allow "B edits a file outside any repo" "$(ed B Write "$N" "$N/x.txt")"
 run allow "B reads (Read is not checked)" "$(jq -nc --arg c "$R" --arg f "$R/a.txt" '{hook_event_name:"PreToolUse",session_id:"B",tool_name:"Read",cwd:$c,tool_input:{file_path:$f}}')"
+
+n=$(grep -c '"kind":"denial"' "$AGENT_FEEDBACK_LOG" 2>/dev/null)
+hit=$(jq -r --arg f "$R/a.txt" --arg c "$R" 'select(.subject == "checkout-lease" and .session == "B" and .command == $f and .cwd == $c) | .note' "$AGENT_FEEDBACK_LOG" 2>/dev/null | head -n 1)
+if [ "${n:-0}" -ge 5 ] && case $hit in "session A changed "*) true ;; *) false ;; esac; then PASS=$((PASS+1)); echo "PASS refusals are logged with session and path"
+else FAIL=$((FAIL+1)); echo "FAIL refusals are logged with session and path"; echo "     n=$n hit=$hit"; fi
 
 echo "== shell"
 run deny  "B commits in the repo" "$(sh_ B "$R" 'git commit -m x')"

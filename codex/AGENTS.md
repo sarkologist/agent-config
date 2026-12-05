@@ -4,6 +4,7 @@
 - when a process rule is proposed or adopted, check whether a hook, test, CI check or scheduled script could enforce it; propose one when breaking the rule is costly or likely, as a block if it rarely misfires, else a warning, and otherwise say in a clause why not; once a check enforces the rule for every agent that reads the rule, state the rule in one line and name the check; otherwise keep the rule in full
 - when explaining things, prefer describing the perspective from which things become obvious or can be seen at a glance, instead of long chains of opaque deductions
 - where a picture shows it faster than prose (a flow, a structure, who-sees-what, a comparison, a worked example), draw a diagram or table instead of describing it, and cut the prose it replaces rather than repeating it; skip visuals for simple answers
+- when a rule or the harness gets in your way (a rule is unclear, conflicts with another rule or with the task, or you bend it; a tool, hook, instruction or piece of context is missing, wrong or noise), log it and carry on: `bash ~/.claude/hooks/agent-feedback.sh <rule|harness> "<which rule or part>" "<what happened>" "<what would help>"`. Log what happened, not what might. If it does not print `logged` (a sandbox, a cloud session), put the feedback in your final message instead. Hook refusals are logged already. No check can see a bent rule, so this stays self-reported; a weekly job interviews the sessions that logged something
 
 - Prefer the Codex in-app browser for browser tasks unless the user explicitly requests another browser.
 

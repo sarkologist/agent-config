@@ -23,7 +23,7 @@ set -u
 R=$(cd "$(dirname "$0")" && pwd)
 LINKS="claude/CLAUDE.md claude/hooks/git-policy.sh claude/hooks/git-policy-test.sh
 claude/hooks/git-policy.repos claude/hooks/git-policy.immutable
-claude/hooks/checkout-lease.sh claude/hooks/checkout-lease-test.sh
+claude/hooks/checkout-lease.sh claude/hooks/checkout-lease-test.sh claude/hooks/agent-feedback.sh
 codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards"
 LOCAL_COPIES="codex/hooks.json"
 apply=0; [ "${1:-}" = --apply ] && apply=1

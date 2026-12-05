@@ -6,10 +6,15 @@ under, the rules they share, and the checks that keep the setup honest.
 - **`git-policy.sh`** is a pre-action hook that blocks only what a `git revert` cannot undo: force
   pushes, deleted branches, discarded uncommitted work, blanket staging, writes to raw-source folders,
   and publishing (a push to a public repository waits for the owner's recorded consent). Everything
-  reversible is allowed, so agents are not slowed by rules that guard nothing. 164 tests.
+  reversible is allowed, so agents are not slowed by rules that guard nothing. 259 tests.
 - **`checkout-lease.sh`** keeps two agent sessions out of one checkout. A session claims a checkout
   just by editing in it; a second session is refused and sent to a git worktree. Nothing to remember,
-  so nothing to forget. 30 tests.
+  so nothing to forget. 31 tests.
+- **Agent feedback** collects what agents run into, so rules and the harness improve from what they
+  hit instead of what I guess. Hooks log every refusal; agents log rules that were unclear, conflicting
+  or bent, and harness gaps, with one command (`agent-feedback.sh`); a weekly task resumes a fork of
+  each session that logged something, asks it what happened and what would have helped, and opens a
+  pull request with the changes it supports. See `feedback/`.
 - **`shared/`** holds rule blocks that several repositories' `AGENTS.md` carry verbatim, with a drift
   check, because cloud sessions read only the repository's own file.
 - **`link.sh`** links each file into place where the reading app follows symlinks and keeps a checked
@@ -25,6 +30,7 @@ that `./link.sh` checks against it.
 | `claude/hooks/git-policy.sh` | file link | Claude Code PreToolUse hook, via `~/.claude/settings.json` |
 | `claude/hooks/git-policy-test.sh` | file link | run by hand |
 | `claude/hooks/checkout-lease.sh` (+ `-test.sh`) | file link | Claude Code PreToolUse and SessionEnd hook: refuses a second session's edits in a checkout another session changed in the last 20 minutes |
+| `claude/hooks/agent-feedback.sh` | file link | agents (rule in `codex/AGENTS.md`) and both hooks: appends to `~/.claude/state/agent-feedback.jsonl` |
 | `claude/CLAUDE.md` | file link | Claude Code; imports `~/.codex/AGENTS.md` |
 | `codex/AGENTS.md` | file link | Codex, and Claude Code through that import |
 | `codex/rules/` | directory link | Codex (ignores a symlinked `.rules` file). Only `policy.rules`, the forbidden commands, is tracked; Codex appends every "always allow" approval to `default.rules` in the same folder, which is ignored. |
@@ -35,6 +41,15 @@ link fails silently: a symlinked `default.rules` made Codex run `git branch -D`,
 Re-test after app updates before turning a copy into a link.
 
 Records of who holds which checkout live in `~/.claude/state/checkout-leases/` (not tracked).
+
+`feedback/` is not linked; the weekly task runs it from the main checkout. `interview.sh` interviews
+each logged session once, through `claude -p --resume <id> --fork-session --no-session-persistence
+--strict-mcp-config --tools ""`: the fork has the session's whole context, no built-in tools and no
+MCP servers, and it leaves the original untouched and writes no new transcript. `interview-prompt.md` holds the questions, `weekly.md` the task's
+steps. Its state (who was interviewed, the answers, the digests) lives in
+`~/.claude/state/agent-feedback/`. Cloud and Codex sessions have no transcript here, so their entries
+reach the digest uninterviewed; a cloud session cannot write the log at all and reports in its final
+message instead.
 
 **Codex does not run the git-policy hook.** `~/.codex/hooks.json` points at it, yet in `codex exec` on
 2026-12-02 a `git add -A` went through, with the real file as well as the link, and no Codex session log
@@ -62,9 +77,10 @@ to the plain name and fill in your own paths.
 ./link.sh                                 # links, copies, and settings.json vs reference/
 bash ~/.claude/hooks/git-policy-test.sh   # the hook's own tests
 bash ~/.claude/hooks/checkout-lease-test.sh
+bash feedback/interview-test.sh           # interview.sh and agent-feedback.sh
 ```
 
-CI (`.github/workflows/checks.yml`) runs the two test scripts on macOS and Ubuntu, and the shared-block
+CI (`.github/workflows/checks.yml`) runs the three test scripts on macOS and Ubuntu, and the shared-block
 check against this repository's own copies, on every pull request and push to `main`.
 
 `./link.sh --apply` creates missing links. When a copy shows `DIFFERS`, an app or a person changed the
