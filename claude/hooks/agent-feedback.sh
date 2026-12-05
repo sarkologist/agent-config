@@ -7,6 +7,8 @@
 #   rule     a rule was unclear, conflicted with another rule or with the task, or you worked around it
 #   harness  a hook, tool, prompt, app behaviour, or missing context or check cost you effort
 #   denial   written by git-policy.sh and checkout-lease.sh when they refuse a tool call
+#   signal   written by agent-config's feedback/interview.sh: friction a transcript scan found (the
+#            user interrupting, rejecting a tool call or correcting the agent; failed tool calls)
 #
 # Log: $AGENT_FEEDBACK_LOG (default ~/.claude/state/agent-feedback.jsonl), one JSON object a line:
 #   {ts, kind, subject, note, suggestion, command?, session, agent, cwd}
@@ -24,7 +26,7 @@ LOG=${AGENT_FEEDBACK_LOG:-$HOME/.claude/state/agent-feedback.jsonl}
 usage() { echo "usage: agent-feedback.sh <rule|harness> \"<which rule or part>\" \"<what happened>\" [\"<what would help>\"]" >&2; exit 1; }
 
 [ $# -ge 3 ] || usage
-case $1 in rule|harness|denial) ;; *) usage ;; esac
+case $1 in rule|harness|denial|signal) ;; *) usage ;; esac
 command -v jq >/dev/null 2>&1 || { echo "agent-feedback: jq not found; not logged" >&2; exit 1; }
 
 # red: the redactions, in order: URL credentials (up to the last @ before the path), key=value and
