@@ -53,13 +53,17 @@ message instead.
 
 **Codex runs the git-policy hook only while it is trusted.** Codex skips a hook from
 `~/.codex/hooks.json` unless its entry is trusted. Trust is stored in `~/.codex/config.toml` under
-`[hooks.state]`, one record per entry, keyed by its position in the file (`hooks.json:pre_tool_use:0:0`
-for the Bash entry, `:1:0` for Edit|Write) and holding a hash of the entry's settings (event, matcher,
-command, timeout), not of the script. Editing `git-policy.sh` keeps the trust; changing an entry, or
-moving it, drops it, and `codex exec` then skips the hook silently. Only interactive `codex` notices,
-with a "Hooks need review" prompt at startup. So after changing `hooks.json`, start `codex` and trust
-the entries again. `--dangerously-bypass-hook-trust` is not used: it would also run untrusted hooks from
-project folders. `codex/rules/policy.rules` is the backstop while the hook is skipped.
+`[hooks.state]`, one record per entry, keyed by the file's absolute path, the event and the entry's
+position (`<path>/hooks.json:pre_tool_use:0:0` for the Bash entry, `:1:0` for Edit|Write), and holding
+a hash of the entry's settings (event, matcher, and handler fields such as command and timeout), not of
+the script. Editing `git-policy.sh` keeps the trust; changing an entry, moving it, or moving the file
+drops it (so does copying `codex/hooks.example.json` over a live file whose command differs), and
+`codex exec` then skips the hook silently. Only interactive `codex` notices, with a "Hooks need review"
+prompt at startup. So after changing `hooks.json`, start `codex` and trust the entries again.
+`--dangerously-bypass-hook-trust` is not used: it would run every enabled hook unreviewed, including
+those in trusted projects' `.codex/hooks.json` and in plugins. While the hook is skipped,
+`codex/rules/policy.rules` is only a partial backstop: it forbids force pushes, blanket staging,
+`git clean -fd` and `git branch -D`, and nothing else in the hook applies.
 
 History: on 2026-12-02 a `git add -A` went through in `codex exec` because the hook had never been
 trusted. Trusted on 2026-12-05, then confirmed by live denials in `codex exec` of `git reset --hard`
