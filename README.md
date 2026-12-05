@@ -14,8 +14,9 @@ under, the rules they share, and the checks that keep the setup honest.
   hit instead of what I guess. Hooks log every refusal; agents log rules that were unclear, conflicting
   or bent, and harness gaps, with one command (`agent-feedback.sh`); a weekly scan of the transcripts
   adds what no agent reports (the user interrupting, rejecting a tool call or correcting it; runs of
-  failed tool calls); a weekly task resumes a fork of each session that logged or showed something, asks it what happened and what would have helped, and opens a
-  pull request with the changes it supports. See `feedback/`.
+  failed tool calls); a weekly task resumes a fork of each session that logged or showed something,
+  asks it what happened and what would have helped, and opens a pull request with the changes it
+  supports. See `feedback/`.
 - **`shared/`** holds rule blocks that several repositories' `AGENTS.md` carry verbatim, with a drift
   check, because cloud sessions read only the repository's own file.
 - **`link.sh`** links each file into place where the reading app follows symlinks and keeps a checked

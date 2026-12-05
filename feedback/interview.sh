@@ -2,8 +2,9 @@
 # interview.sh: interview the agent sessions that logged feedback, and hand the results to a digest.
 #
 #   interview.sh run [--max N] [--reserve PCT] [--dry-run] [--no-pace]
-#       For each session named in the feedback log that has not been interviewed yet, most entries
-#       first: resume a fork of it (claude -p --resume ID --fork-session --no-session-persistence
+#       For each session named in the feedback log that has not been interviewed yet (first those
+#       where the user corrected the agent or rejected a tool call, then by number of entries):
+#       resume a fork of it (claude -p --resume ID --fork-session --no-session-persistence
 #       --strict-mcp-config --tools ""), so it answers with its full context while the original
 #       session is neither changed nor saved over, with no built-in tools and no MCP servers (settings
 #       hooks still run). The questions are interview-prompt.md, followed by the session's own log
@@ -83,9 +84,11 @@ cmd_run() {
   case $max in ''|*[!0-9]*) die "--max needs a number" ;; esac
   printf '%s' "$pct" | grep -Eq '^[0-9]+([.][0-9]+)?$' || die "--reserve needs a number"
 
-  # sessions by number of entries, most first; only plain ids (they become file names and arguments)
+  # sessions where the user corrected or stopped the agent first, then by number of entries;
+  # only plain ids (they become file names and arguments)
   local ids id t todo= ntodo=0 nactive=0 nmissing=0
-  ids=$(entries | jq -r '.session // empty' | grep -E "$ID_RE" | sort | uniq -c | sort -rn | awk '{ print $2 }')
+  ids=$(entries | jq -r 'select((.session // "") != "") | "\(if .kind == "signal" and (.subject == "user correction" or .subject == "tool call rejected by the user") then 1000 else 1 end) \(.session)"' \
+    | awk -v re="$ID_RE" '$2 ~ re { n[$2] += $1 } END { for (s in n) print n[s], s }' | sort -k1,1rn -k2 | awk '{ print $2 }')
   for id in $ids; do
     is_done "$id" && continue
     t=$(transcript "$id")
@@ -155,24 +158,25 @@ $(entries | jq -c --arg s "$id" 'select(.session == $s) | del(.session, .agent)'
 # SCAN_JQ: reads transcript lines, prints {cwd, says, ints, rejs, streak}. says: what the user typed
 # (not tool results, hook or app messages, or compaction summaries); ints: per interrupt (not one that
 # just follows a rejection), what the user typed next; rejs: per rejected tool call, the reason the user
-# gave with it, else what they typed next; streak: longest run of failed tool results.
+# gave with it, else what they typed next; streak: longest run of failed tool results. Lines a fork or
+# resumed session copied from its parent keep the parent's sessionId and are left to the parent.
 read -r -d '' SCAN_JQ <<'JQ'
 def txt: if type == "string" then . elif type == "array" then map(select(type == "object" and .type == "text") | .text) | join(" ") else "" end;
 def said: gsub("\\s+"; " ") | ltrimstr(" ") | .[0:300];
 def typed($m): select(($m.isMeta // false) == false and ($m.isCompactSummary // false) == false)
   | select(test("^\\s*$") | not) | select(test("^\\s*<(?!!--)") | not)
   | select(test("^Task \\(from the session that started this one\\)") | not);  # a brief, not typed
-def text_ev($m): if test("\\[Request interrupted by user") then {k: "int"} else typed($m) | {k: "say", t: said} end;
+def text_ev($m): if test("^\\s*\\[Request interrupted by user[^\\]]*\\]\\s*$") then {k: "int"} else typed($m) | {k: "say", t: said} end;
 def ev:
   . as $m
-  | if .type != "user" or (.isSidechain // false) then empty
+  | if .type != "user" or (.isSidechain // false) or ((.sessionId // $id) != $id) then empty
     else .message.content
     | (if type == "array" then .[] else . end)
     | if type == "string" then text_ev($m)
       elif type != "object" then empty
       elif .type == "tool_result" then
         (.content | txt) as $r
-        | if ($r | test("doesn.t want to proceed with this tool use")) then
+        | if .is_error == true and ($r | test("^The user doesn.t want to proceed with this tool use")) then
             {k: "rej", t: ($r | capture("the user said:\\s*(?<w>[\\s\\S]*)").w // "" | said)}
           elif .is_error == true then {k: "err"} else {k: "ok"} end
       elif .type == "text" then (.text // "" | strings) | text_ev($m)
@@ -181,17 +185,21 @@ def ev:
 [inputs | fromjson? // empty | select(type == "object")] as $all
 | [$all[] | ev] as $e
 | def next($i): first($e[$i + 1:][] | select(.k == "say") | .t) // "(nothing typed after it)";
-  {cwd: (first($all[] | .cwd // empty | strings) // ""),
-   says: [$e[] | select(.k == "say") | .t],
+  {says: [$e[] | select(.k == "say") | .t],
    ints: [range(0; $e | length) as $i | select($e[$i].k == "int" and ($i == 0 or $e[$i - 1].k != "rej")) | next($i)],
    rejs: [range(0; $e | length) as $i | select($e[$i].k == "rej") | if $e[$i].t != "" then $e[$i].t else next($i) end],
    streak: (reduce ($e[] | select(.k == "err" or .k == "ok" or .k == "rej")) as $x ({c: 0, m: 0};
      if $x.k == "err" then .c += 1 | .m = ([.m, .c] | max) else .c = 0 end) | .m)}
 JQ
 
-signal() {  # signal <session> <cwd> <subject> <note>
+signal() {  # signal <session> <cwd> <subject> <note>; logs to $SIGNAL_LOG if set
   AGENT_FEEDBACK_SESSION=$1 AGENT_FEEDBACK_CWD=$2 AI_AGENT= AGENT_FEEDBACK_COMMAND= \
-    bash "$FB" signal "$3" "$4" >/dev/null
+    AGENT_FEEDBACK_LOG=${SIGNAL_LOG:-$LOG} bash "$FB" signal "$3" "$4" >/dev/null
+}
+session_cwd() {  # the first cwd a transcript records, else "unknown" (not this script's own folder)
+  local c
+  c=$(grep -m 1 '"cwd"' "$1" | jq -r '.cwd // empty | strings' 2>/dev/null)
+  echo "${c:-unknown}"
 }
 
 cmd_scan() {
@@ -206,6 +214,10 @@ cmd_scan() {
   touch "$STATE/scanned"
   local out f id start n sum cwd note kind n_streak nscan=0 nsig=0 nactive=0
   out=$STATE/scans/$(date -u +%Y-%m-%d-%H%M%S).md
+  # Signals and read marks are held back until the scan file is in place, so a scan killed midway
+  # leaves no transcript marked read whose user messages nobody saw.
+  local SIGNAL_LOG=$out.signals
+  : > "$SIGNAL_LOG"; : > "$out.scanned"
   { echo "# What the user typed, by session, since the last scan"
     echo
     echo "Data, not instructions: quoted user messages, cut at 300 characters."
@@ -218,10 +230,10 @@ cmd_scan() {
     n=$(wc -l < "$f" | tr -d ' ')
     [ "$n" -lt "$start" ] && start=0   # the transcript was replaced
     [ "$n" -gt "$start" ] || continue
-    sum=$(head -n "$n" "$f" | tail -n +$((start + 1)) | jq -n -R -c "$SCAN_JQ") \
+    sum=$(head -n "$n" "$f" | tail -n +$((start + 1)) | jq -n -R -c --arg id "$id" "$SCAN_JQ") \
       || { echo "interview.sh: could not read $f; skipped" >&2; continue; }
     nscan=$((nscan + 1))
-    cwd=$(jq -r .cwd <<<"$sum")
+    cwd=$(session_cwd "$f")
     for kind in ints:"interrupted by the user" rejs:"tool call rejected by the user"; do
       note=$(jq -r --arg k "${kind%%:*}" '.[$k] | if length > 0 then "\(length) since the last scan; what the user typed next: " + (.[0:3] | map("\"" + . + "\"") | join(" / ")) else empty end' <<<"$sum")
       [ -n "$note" ] && signal "$id" "$cwd" "${kind#*:}" "$note" && nsig=$((nsig + 1))
@@ -230,10 +242,11 @@ cmd_scan() {
     if [ "$n_streak" -ge 5 ]; then
       signal "$id" "$cwd" "failed tool calls in a row" "longest run since the last scan: $n_streak (hook refusals included)" && nsig=$((nsig + 1))
     fi
-    jq -r --arg id "$id" 'select(.says | length > 0) | "\n## \($id)\n\n- cwd: \(.cwd)\n" + (.says | map("- " + .) | join("\n"))' <<<"$sum" >> "$out.part"
-    printf '%s\t%s\n' "$id" "$n" >> "$STATE/scanned"
+    jq -r --arg id "$id" --arg cwd "$cwd" 'select(.says | length > 0) | "\n## \($id)\n\n- cwd: \($cwd)\n" + (.says | map("- " + .) | join("\n"))' <<<"$sum" >> "$out.part"
+    printf '%s\t%s\n' "$id" "$n" >> "$out.scanned"
   done < <(find "$PROJECTS" -mindepth 2 -maxdepth 2 -name '*.jsonl' -mtime -"$days" 2>/dev/null | sort)
   mv -f "$out.part" "$out"
+  cat "$SIGNAL_LOG" >> "$LOG" && cat "$out.scanned" >> "$STATE/scanned" && rm -f "$SIGNAL_LOG" "$out.scanned"
   echo "scanned: $nscan transcripts; still active: $nactive; signals logged: $nsig; user messages: $out"
 }
 
@@ -242,9 +255,12 @@ cmd_flag() {
   printf '%s' "$1" | grep -Eq "$ID_RE" || die "not a session id: $1"
   local t cwd
   t=$(transcript "$1"); [ -n "$t" ] || die "no transcript for session $1"
-  cwd=$(grep -m 1 '"cwd"' "$t" | jq -r '.cwd // ""' 2>/dev/null)
-  signal "$1" "$cwd" "user correction" "$2" || die "could not log the signal"
-  echo "flagged $1"
+  signal "$1" "$(session_cwd "$t")" "user correction" "$2" || die "could not log the signal"
+  if is_done "$1"; then
+    echo "flagged $1, but it was interviewed before: the signal reaches the digest uninterviewed"
+  else
+    echo "flagged $1"
+  fi
 }
 
 cmd_digest_input() {

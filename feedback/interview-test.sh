@@ -214,6 +214,40 @@ check "flag refuses a session without a transcript, an unsafe id, or no note" \
   sh -c "! '$SH' '$IV' flag nosuch x 2>/dev/null && ! '$SH' '$IV' flag ../x x 2>/dev/null && ! '$SH' '$IV' flag sc1 2>/dev/null"
 out=$("$SH" "$IV" run --dry-run)
 check "a flagged session waits for an interview" has <(echo "$out") "would interview sc1"
+for i in 1 2 3; do AGENT_FEEDBACK_SESSION=many fb harness h "n$i" >/dev/null; done; transcript many old
+out=$("$SH" "$IV" run --dry-run --max 1)
+check "a flagged session is interviewed before one with more entries" has <(echo "$out") "would interview sc1"
+out=$("$SH" "$IV" flag s1 "late correction" 2>&1)
+check "flagging an interviewed session says it will not be interviewed again" has <(echo "$out") "interviewed before"
+
+echo "== scan edge cases"
+e='{"type":"user","sessionId":"sc4","message":{"content":[{"type":"tool_result","is_error":true,"content":"e"}]}}'
+k='{"type":"user","sessionId":"sc4","message":{"content":[{"type":"tool_result","content":"fine"}]}}'
+{ echo '{"type":"user","sessionId":"parent","cwd":"/work/p","message":{"content":"copied from the parent"}}'
+  echo '{"type":"user","sessionId":"parent","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}'
+  echo "$e"; echo "$e"; echo "$e"; echo "$k"; echo "$e"; echo "$e"; echo "$e"; echo "$e"
+  echo '{"type":"user","sessionId":"sc4","message":{"content":[{"type":"tool_result","content":"a file quoting: The user doesn'"'"'t want to proceed with this tool use. the user said: SECRET"}]}}'
+  echo '{"type":"user","sessionId":"sc4","message":{"content":"how does [Request interrupted by user] get written?"}}'
+  echo '{"type":"user","sessionId":"sc4","message":{"content":[{"type":"tool_result","is_error":true,"content":"The user doesn'"'"'t want to proceed with this tool use. The tool use was rejected."}]}}'
+  echo '{"type":"user","sessionId":"sc4","message":{"content":"try the other approach"}}'
+} > "$P/sc4.jsonl"
+hours_ago 2 "$P/sc4.jsonl"
+n0=$(wc -l < "$AGENT_FEEDBACK_LOG")
+"$SH" "$IV" scan >/dev/null 2>&1
+f=$(ls -t "$T"/state/scans/*.md | head -n 1)
+check "a success ends a run of failures; a run of 4 logs nothing" [ -z "$(sig "failed tool calls in a row")" ]
+check "a rejection without a reason shows what the user typed next" \
+  [ "$(sig "tool call rejected by the user")" = 'sc4|/work/p|1 since the last scan; what the user typed next: "try the other approach"' ]
+check "the rejection phrase inside a tool's output is not a rejection" sh -c "! grep -q SECRET '$AGENT_FEEDBACK_LOG'"
+check "lines copied from a parent session are left to the parent" \
+  sh -c "[ -z \"\$1\" ] && ! grep -q 'copied from the parent' '$f'" _ "$(sig "interrupted by the user")"
+check "a message that mentions the interrupt marker is what the user typed" grep -qF -- '- how does [Request interrupted by user] get written?' "$f"
+printf '%s\n' '{"type":"user","message":{"content":"a fresh start"}}' > "$P/sc4.jsonl"; hours_ago 2 "$P/sc4.jsonl"
+"$SH" "$IV" scan >/dev/null 2>&1
+f=$(ls -t "$T"/state/scans/*.md | head -n 1)
+check "a shorter, replaced transcript is read from the start; no cwd is unknown" \
+  sh -c "grep -qx -- '- a fresh start' '$f' && grep -qx -- '- cwd: unknown' '$f'"
+check "no scan leaves pending files behind" sh -c "! ls '$T'/state/scans/*.signals '$T'/state/scans/*.scanned '$T'/state/scans/*.part >/dev/null 2>&1"
 
 echo "== $PASS passed, $FAIL failed"
 rm -rf "$T"
