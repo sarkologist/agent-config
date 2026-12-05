@@ -51,15 +51,19 @@ steps. Its state (who was interviewed, the answers, the digests) lives in
 reach the digest uninterviewed; a cloud session cannot write the log at all and reports in its final
 message instead.
 
-**Codex runs the git-policy hook only once it is trusted.** Codex skips a hook from `~/.codex/hooks.json`
-until it has been reviewed and trusted (at the interactive CLI's startup prompt, or `/hooks`); until
-then only `codex/rules/policy.rules` applied, and a `git add -A` went through in `codex exec`
-(2026-12-02). Trust is kept in `~/.codex/config.toml` under `[hooks.state]`, as a hash of the hook's
-entry in `hooks.json` (event, matcher, command), not of the script: editing `git-policy.sh` keeps it
-trusted, but any change to `hooks.json` needs a new review, and until then Codex skips the hook with a
-startup warning that a `codex exec` started by another agent shows to no one. After changing
-`hooks.json`, start `codex` once and trust it again. Trusted 2026-12-05 and confirmed by live denials in
-`codex exec`: `git reset --hard` (rule 5) and an `apply_patch` into an immutable folder (rule 4).
+**Codex runs the git-policy hook only while it is trusted.** Codex skips a hook from
+`~/.codex/hooks.json` unless its entry is trusted. Trust is stored in `~/.codex/config.toml` under
+`[hooks.state]`, one record per entry, keyed by its position in the file (`hooks.json:pre_tool_use:0:0`
+for the Bash entry, `:1:0` for Edit|Write) and holding a hash of the entry's settings (event, matcher,
+command, timeout), not of the script. Editing `git-policy.sh` keeps the trust; changing an entry, or
+moving it, drops it, and `codex exec` then skips the hook silently. Only interactive `codex` notices,
+with a "Hooks need review" prompt at startup. So after changing `hooks.json`, start `codex` and trust
+the entries again. `--dangerously-bypass-hook-trust` is not used: it would also run untrusted hooks from
+project folders. `codex/rules/policy.rules` is the backstop while the hook is skipped.
+
+History: on 2026-12-02 a `git add -A` went through in `codex exec` because the hook had never been
+trusted. Trusted on 2026-12-05, then confirmed by live denials in `codex exec` of `git reset --hard`
+(rule 5) and an `apply_patch` into an immutable folder (rule 4).
 
 ## Machine-specific files
 
