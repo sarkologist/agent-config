@@ -84,11 +84,11 @@ cmd_run() {
   case $max in ''|*[!0-9]*) die "--max needs a number" ;; esac
   printf '%s' "$pct" | grep -Eq '^[0-9]+([.][0-9]+)?$' || die "--reserve needs a number"
 
-  # sessions where the user corrected or stopped the agent first, then by number of entries;
+  # sessions where the user corrected the agent or rejected a tool call first, then by number of entries;
   # only plain ids (they become file names and arguments)
   local ids id t todo= ntodo=0 nactive=0 nmissing=0
-  ids=$(entries | jq -r 'select((.session // "") != "") | "\(if .kind == "signal" and (.subject == "user correction" or .subject == "tool call rejected by the user") then 1000 else 1 end) \(.session)"' \
-    | awk -v re="$ID_RE" '$2 ~ re { n[$2] += $1 } END { for (s in n) print n[s], s }' | sort -k1,1rn -k2 | awk '{ print $2 }')
+  ids=$(entries | jq -r --arg re "$ID_RE" 'select((.session // "") | test($re)) | "\(if .kind == "signal" and (.subject == "user correction" or .subject == "tool call rejected by the user") then 1000 else 1 end) \(.session)"' \
+    | awk '{ n[$2] += $1 } END { for (s in n) print n[s], s }' | sort -k1,1rn -k2 | awk '{ print $2 }')
   for id in $ids; do
     is_done "$id" && continue
     t=$(transcript "$id")
@@ -155,11 +155,12 @@ $(entries | jq -c --arg s "$id" 'select(.session == $s) | del(.session, .agent)'
   echo "interviewed: $n_ok; failed: $n_fail"
 }
 
-# SCAN_JQ: reads transcript lines, prints {cwd, says, ints, rejs, streak}. says: what the user typed
+# SCAN_JQ: reads transcript lines, prints {says, ints, rejs, streak}. says: what the user typed
 # (not tool results, hook or app messages, or compaction summaries); ints: per interrupt (not one that
 # just follows a rejection), what the user typed next; rejs: per rejected tool call, the reason the user
-# gave with it, else what they typed next; streak: longest run of failed tool results. Lines a fork or
-# resumed session copied from its parent keep the parent's sessionId and are left to the parent.
+# gave with it, else what they typed next; streak: longest run of failed tool results. Lines a fork
+# copied from its parent keep the parent's sessionId; those whose parent transcript exists ($skip) are
+# left to the parent.
 read -r -d '' SCAN_JQ <<'JQ'
 def txt: if type == "string" then . elif type == "array" then map(select(type == "object" and .type == "text") | .text) | join(" ") else "" end;
 def said: gsub("\\s+"; " ") | ltrimstr(" ") | .[0:300];
@@ -169,7 +170,10 @@ def typed($m): select(($m.isMeta // false) == false and ($m.isCompactSummary // 
 def text_ev($m): if test("^\\s*\\[Request interrupted by user[^\\]]*\\]\\s*$") then {k: "int"} else typed($m) | {k: "say", t: said} end;
 def ev:
   . as $m
-  | if .type != "user" or (.isSidechain // false) or ((.sessionId // $id) != $id) then empty
+  | if (.isSidechain // false) or ((.sessionId // "") | IN($skip[])) then empty
+    elif .type == "attachment" and .attachment.type? == "queued_command" and .attachment.origin.kind? == "human" then
+      .attachment.prompt | txt | text_ev($m)   # typed while the agent was working
+    elif .type != "user" then empty
     else .message.content
     | (if type == "array" then .[] else . end)
     | if type == "string" then text_ev($m)
@@ -198,7 +202,7 @@ signal() {  # signal <session> <cwd> <subject> <note>; logs to $SIGNAL_LOG if se
 }
 session_cwd() {  # the first cwd a transcript records, else "unknown" (not this script's own folder)
   local c
-  c=$(grep -m 1 '"cwd"' "$1" | jq -r '.cwd // empty | strings' 2>/dev/null)
+  c=$(grep '"cwd":' "$1" | jq -R -r 'fromjson? | .cwd? // empty | strings' 2>/dev/null | head -n 1)
   echo "${c:-unknown}"
 }
 
@@ -211,8 +215,11 @@ cmd_scan() {
   case $days in ''|*[!0-9]*) die "--days needs a number" ;; esac
   umask 077
   mkdir -p "$STATE/scans" || die "cannot create $STATE/scans"
+  mkdir "$STATE/scan.lock" 2>/dev/null || die "another scan is running (or one died: remove $STATE/scan.lock)"
+  trap 'rm -rf "$STATE/scan.lock"' EXIT
+  rm -f "$STATE"/scans/*.part "$STATE"/scans/*.signals "$STATE"/scans/*.scanned   # a killed scan's; redone below
   touch "$STATE/scanned"
-  local out f id start n sum cwd note kind n_streak nscan=0 nsig=0 nactive=0
+  local out f id start n sum cwd note kind n_streak skip nscan=0 nsig=0 nactive=0
   out=$STATE/scans/$(date -u +%Y-%m-%d-%H%M%S).md
   # Signals and read marks are held back until the scan file is in place, so a scan killed midway
   # leaves no transcript marked read whose user messages nobody saw.
@@ -230,7 +237,10 @@ cmd_scan() {
     n=$(wc -l < "$f" | tr -d ' ')
     [ "$n" -lt "$start" ] && start=0   # the transcript was replaced
     [ "$n" -gt "$start" ] || continue
-    sum=$(head -n "$n" "$f" | tail -n +$((start + 1)) | jq -n -R -c --arg id "$id" "$SCAN_JQ") \
+    skip=$(head -n "$n" "$f" | tail -n +$((start + 1)) | jq -R -r --arg id "$id" 'fromjson? | .sessionId? // empty | strings | select(. != $id)' | sort -u \
+      | while IFS= read -r p; do printf '%s' "$p" | grep -Eq "$ID_RE" && [ -n "$(transcript "$p")" ] && echo "$p"; done \
+      | jq -R -s -c 'split("\n") | map(select(. != ""))')
+    sum=$(head -n "$n" "$f" | tail -n +$((start + 1)) | jq -n -R -c --argjson skip "${skip:-[]}" "$SCAN_JQ") \
       || { echo "interview.sh: could not read $f; skipped" >&2; continue; }
     nscan=$((nscan + 1))
     cwd=$(session_cwd "$f")
@@ -246,7 +256,9 @@ cmd_scan() {
     printf '%s\t%s\n' "$id" "$n" >> "$out.scanned"
   done < <(find "$PROJECTS" -mindepth 2 -maxdepth 2 -name '*.jsonl' -mtime -"$days" 2>/dev/null | sort)
   mv -f "$out.part" "$out"
-  cat "$SIGNAL_LOG" >> "$LOG" && cat "$out.scanned" >> "$STATE/scanned" && rm -f "$SIGNAL_LOG" "$out.scanned"
+  mkdir -p "$(dirname "$LOG")" && cat "$SIGNAL_LOG" >> "$LOG" \
+    || die "could not add the signals to $LOG; nothing marked read, so the next scan redoes this one"
+  cat "$out.scanned" >> "$STATE/scanned" && rm -f "$SIGNAL_LOG" "$out.scanned"
   echo "scanned: $nscan transcripts; still active: $nactive; signals logged: $nsig; user messages: $out"
 }
 
