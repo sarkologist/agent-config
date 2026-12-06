@@ -518,14 +518,16 @@ slug() {
   SLUG=$(printf '%s/%s' "$o" "$r" | tr '[:upper:]' '[:lower:]')
 }
 
-remote_slugs() {  # remote_slugs DIR -> RS (owner/repo of each remote URL of DIR's repo, one per line)
-  local k u
+remote_slugs() {  # remote_slugs DIR -> RS (owner/repo of each remote's URLs, insteadOf applied, one per line)
+  local n u
   RS=
-  while IFS=' ' read -r k u; do
-    slug "$u" && RS=$RS$SLUG$NL
-  done <<EOF
-$(git -C "$1" config --get-regexp '^remote\..*\.(push)?url$' 2>/dev/null)
+  for n in $(git -C "$1" remote 2>/dev/null); do
+    while IFS= read -r u; do
+      slug "$u" && RS=$RS$SLUG$NL
+    done <<EOF
+$(git -C "$1" remote get-url --all "$n" 2>/dev/null; git -C "$1" remote get-url --push --all "$n" 2>/dev/null)
 EOF
+  done
 }
 
 SL_LOADED= NSL=0
@@ -948,15 +950,15 @@ merge_unknown() {
 # whichever way gh is pointed at it: -R/--repo (also bundled, -sR x), a pull request URL, GH_REPO
 # or the current directory. --disable-auto only cancels a merge.
 gh_merge() {
-  local t nx= tg= cl k ch rc u='^https?://[^/]+/[^/]+/[^/]+/pull/[0-9]+'
+  local t nx= tg= emp= cl k ch rc u='^[Hh][Tt][Tt][Pp][Ss]?://[^/]+/[^/]+/[^/]+/pull/[0-9]+'
   for t; do
     case $nx in
-      R) tg=$tg$t$NL; nx=; continue ;;
+      R) tg=$tg$t$NL; [ -n "$t" ] || emp=1; nx=; continue ;;
       x) nx=; continue ;;
     esac
     case $t in
       --disable-auto) return ;;
-      --repo=*) tg=$tg${t#--repo=}$NL ;;
+      --repo=*) tg=$tg${t#--repo=}$NL; [ -n "${t#--repo=}" ] || emp=1 ;;
       --repo) nx=R ;;
       --body|--subject|--author-email|--match-head-commit|--body-file) nx=x ;;
       --*) ;;
@@ -965,7 +967,7 @@ gh_merge() {
         while [ $k -lt ${#cl} ]; do
           ch=${cl:k:1}
           case $ch in
-            R) t=${cl:k+1}; t=${t#=}; if [ -n "$t" ]; then tg=$tg$t$NL; else nx=R; fi; break ;;
+            R) t=${cl:k+1}; case $t in =) emp=1 ;; '') nx=R ;; *) tg=$tg${t#=}$NL ;; esac; break ;;
             A|b|F|t) [ $((k+1)) -eq ${#cl} ] && nx=x; break ;;
           esac
           k=$((k+1))
@@ -973,9 +975,11 @@ gh_merge() {
       *) [[ $t =~ $u ]] && tg=$tg${BASH_REMATCH[0]%/pull/*}$NL ;;
     esac
   done
-  if [ -z "$tg" ]; then
-    repo_hit ""; rc=$?
-  else
+  # an empty -R means gh's default, like none
+  rc=1
+  case $tg in *[!$NL]*) ;; *) emp=1 ;; esac
+  [ -n "$emp" ] && { repo_hit ""; rc=$?; }
+  if [ $rc = 1 ]; then
     local IFS=$NL
     for t in $tg; do repo_hit "$t"; rc=$?; [ $rc = 1 ] || break; done
   fi
@@ -992,8 +996,8 @@ gh_merge() {
 # repository is allowlisted. The GraphQL check reads the arguments, @files that exist, and the
 # whole command (a query in a variable or heredoc); a query only on stdin from elsewhere is missed.
 gh_api() {
-  local t m= f=0 ep= txt= nx= o r rc w='([?].*)?$'
-  local re="^repos/([^/]+)/([^/?]+)/(pulls/[^/]+/merge|merges)/?$w" rid="^repositories/[^/]+/(pulls/[^/]+/merge|merges)/?$w"
+  local t m= f=0 ep= txt= nx= o r rc
+  local re='^repos/([^/]+)/([^/]+)/(pulls/[^/]+/merge|merges)$' rid='^repositories/[^/]+/(pulls/[^/]+/merge|merges)$'
   for t; do
     if [ -n "$nx" ]; then
       case $nx in
@@ -1009,8 +1013,7 @@ gh_api() {
       -f|--raw-field) nx=f ;;
       -F|--field) nx=F ;;
       --input) nx=i ;;
-      -f?*) f=1; gh_api_text f "${t#-f}" ;;
-      -F?*) f=1; gh_api_text F "${t#-F}" ;;
+      -[!-]?*) gh_api_short "${t#-}" ;;
       --raw-field=*) f=1; gh_api_text f "${t#*=}" ;;
       --field=*) f=1; gh_api_text F "${t#*=}" ;;
       --input=*) f=1; gh_api_text i "${t#*=}" ;;
@@ -1023,6 +1026,8 @@ gh_api() {
   [[ $ep =~ ^[a-z][a-z0-9+.-]*://[^/]*(.*)$ ]] && ep=${BASH_REMATCH[1]}
   while [ "${ep#/}" != "$ep" ]; do ep=${ep#/}; done
   ep=${ep#api/v3/}; ep=${ep#api/}
+  ep=${ep%%[?#]*}
+  while [ "${ep%/}" != "$ep" ]; do ep=${ep%/}; done
   if [ "$ep" = graphql ]; then
     case $txt$NL$CMD in
       *mergePullRequest*|*enablePullRequestAutoMerge*|*enqueuePullRequest*|*mergeBranch*)
@@ -1033,6 +1038,9 @@ gh_api() {
   m=$(printf '%s' "$m" | tr '[:lower:]' '[:upper:]')
   [ -n "$m" ] || { [ $f = 1 ] && m=POST || m=GET; }
   case $m in GET|HEAD) return ;; esac
+  case $ep in *"$UNK"*|*'$'*)
+    case $ep in repos/*/*/*|repositories/*) ;; *) merge_unknown "gh api $m with an endpoint the hook cannot read"; return ;; esac ;;
+  esac
   [[ $ep =~ $rid ]] && { merge_unknown "gh api $m repositories/ID/${BASH_REMATCH[1]}"; return; }
   [[ $ep =~ $re ]] || return
   o=${BASH_REMATCH[1]} r=${BASH_REMATCH[2]} t=${BASH_REMATCH[3]}
@@ -1041,6 +1049,19 @@ gh_api() {
     0) deny 1 "gh api $m $t merges into $HIT_WHAT, which is allowlisted (public) repo $HIT_TOP; ask the user" ;;
     2) merge_unknown "gh api $m $t" ;;
   esac
+}
+
+gh_api_short() {  # gh_api_short CLUSTER (without -) -> as gh_api's loop: -i is the only boolean short flag
+  local cl=$1 k=0 ch v
+  while [ $k -lt ${#cl} ]; do
+    ch=${cl:k:1} v=${cl:k+1}
+    case $ch in
+      X) if [ -n "$v" ]; then m=$v; else nx=m; fi; return ;;
+      f|F) if [ -n "$v" ]; then f=1; gh_api_text "$ch" "$v"; else nx=$ch; fi; return ;;
+      H|q|t|p) [ -n "$v" ] || nx=x; return ;;
+    esac
+    k=$((k+1))
+  done
 }
 
 gh_api_text() {  # gh_api_text f|F|i VALUE -> appends VALUE to txt, or the file it names (F key=@file, i file)
