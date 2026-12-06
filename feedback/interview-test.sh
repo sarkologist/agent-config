@@ -250,7 +250,8 @@ check "a shorter, replaced transcript is read from the start; no cwd is unknown"
   sh -c "grep -qx -- '- a fresh start' '$f' && grep -qx -- '- cwd: unknown' '$f'"
 r='{"type":"user","sessionId":"sc5","message":{"content":[{"type":"tool_result","is_error":true,"content":"The user doesn'"'"'t want to proceed with this tool use."}]}}'
 e5='{"type":"user","sessionId":"sc5","message":{"content":[{"type":"tool_result","is_error":true,"content":"e"}]}}'
-{ echo '{"type":"user","sessionId":"gone","cwd":"/work/g","message":{"content":"copied from a parent with no transcript"}}'
+{ echo '{"type":"user","sessionId":"sc5","timestamp":"2020-01-01T00:00:00.000Z","message":{"content":"a message from long ago"}}'
+  echo '{"type":"user","sessionId":"gone","cwd":"/work/g","message":{"content":"copied from a parent with no transcript"}}'
   echo '{"type":"user","sessionId":"sc5","isCompactSummary":true,"message":{"content":"This session is being continued"}}'
   echo '{"type":"attachment","sessionId":"sc5","attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":"typed while you worked"}}'
   echo '{"type":"attachment","sessionId":"sc5","attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":[{"type":"text","text":"typed as blocks"}]}}'
@@ -264,6 +265,7 @@ f=$(ls -t "$T"/state/scans/*.md | head -n 1)
 check "lines copied from a parent without a transcript are kept" grep -qx -- '- copied from a parent with no transcript' "$f"
 check "what the user typed while the agent worked is read; other agents' messages are not" \
   sh -c "grep -qx -- '- typed while you worked' '$f' && grep -qx -- '- typed as blocks' '$f' && ! grep -q 'from another agent' '$f'"
+check "lines older than the window are left out" sh -c "! grep -q 'from long ago' '$f'"
 check "compaction summaries are left out" sh -c "! grep -q 'being continued' '$f'"
 check "a rejection ends a run of failures" [ -z "$(sig "failed tool calls in a row")" ]
 printf '%s\n' '{"type":"user","message":{"content":"one more"}}' >> "$P/sc5.jsonl"; hours_ago 2 "$P/sc5.jsonl"
@@ -277,6 +279,10 @@ rmdir "$T/state/scan.lock"
 "$SH" "$IV" scan >/dev/null 2>&1
 check "the next scan reads what the failed one did not" grep -qx -- '- one more' "$(ls -t "$T"/state/scans/*.md | head -n 1)"
 printf '%s\n' '{"ts":"t","kind":"rule","subject":"x","note":"y","session":"abc def","cwd":"/"}' >> "$AGENT_FEEDBACK_LOG"; transcript abc old
+for i in 1 2 3; do AGENT_FEEDBACK_SESSION=sc4 fb harness h "sc4 n$i" >/dev/null; done
+"$SH" "$IV" flag parent "a correction" >/dev/null
+out=$("$SH" "$IV" run --dry-run --max 2)
+check "a correction outranks a rejection with more entries" sh -c "echo \"\$1\" | grep -q 'would interview parent' && ! echo \"\$1\" | grep -q 'would interview sc4'" _ "$out"
 check "a session id with a space is never used" sh -c "! '$SH' '$IV' run --dry-run --max 50 | grep -q 'would interview abc'"
 check "no scan leaves pending files behind" sh -c "! ls '$T'/state/scans/*.signals '$T'/state/scans/*.scanned '$T'/state/scans/*.part >/dev/null 2>&1"
 

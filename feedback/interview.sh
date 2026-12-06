@@ -3,7 +3,7 @@
 #
 #   interview.sh run [--max N] [--reserve PCT] [--dry-run] [--no-pace]
 #       For each session named in the feedback log that has not been interviewed yet (first those
-#       where the user corrected the agent or rejected a tool call, then by number of entries):
+#       where the user corrected the agent, then rejected a tool call, then by number of entries):
 #       resume a fork of it (claude -p --resume ID --fork-session --no-session-persistence
 #       --strict-mcp-config --tools ""), so it answers with its full context while the original
 #       session is neither changed nor saved over, with no built-in tools and no MCP servers (settings
@@ -17,7 +17,8 @@
 #       --dry-run lists what would be interviewed and books nothing.
 #   interview.sh scan [--days N]
 #       Reads the transcripts changed in the last N days (default 8), from where the last scan
-#       stopped, skipping those still active. Logs, as kind "signal", what no agent reports about
+#       stopped, skipping those still active and lines older than N days (a transcript touched in
+#       bulk, or seen for the first time, is not read from its start). Logs, as kind "signal", what no agent reports about
 #       itself: the user interrupting it, the user rejecting a tool call (each with what the user typed
 #       next), and runs of 5 or more failed tool calls. Writes everything the user typed, by session,
 #       to $STATE/scans/<date>-<time>.md, for the weekly task to spot corrections and flag them.
@@ -84,10 +85,10 @@ cmd_run() {
   case $max in ''|*[!0-9]*) die "--max needs a number" ;; esac
   printf '%s' "$pct" | grep -Eq '^[0-9]+([.][0-9]+)?$' || die "--reserve needs a number"
 
-  # sessions where the user corrected the agent or rejected a tool call first, then by number of entries;
+  # sessions where the user corrected the agent first, then rejected a tool call, then by number of entries;
   # only plain ids (they become file names and arguments)
   local ids id t todo= ntodo=0 nactive=0 nmissing=0
-  ids=$(entries | jq -r --arg re "$ID_RE" 'select((.session // "") | test($re)) | "\(if .kind == "signal" and (.subject == "user correction" or .subject == "tool call rejected by the user") then 1000 else 1 end) \(.session)"' \
+  ids=$(entries | jq -r --arg re "$ID_RE" 'select((.session // "") | test($re)) | "\(if .kind != "signal" then 1 elif .subject == "user correction" then 1000 elif .subject == "tool call rejected by the user" then 100 else 1 end) \(.session)"' \
     | awk '{ n[$2] += $1 } END { for (s in n) print n[s], s }' | sort -k1,1rn -k2 | awk '{ print $2 }')
   for id in $ids; do
     is_done "$id" && continue
@@ -186,7 +187,8 @@ def ev:
       elif .type == "text" then (.text // "" | strings) | text_ev($m)
       else empty end
     end;
-[inputs | fromjson? // empty | select(type == "object")] as $all
+(now - $days * 86400 | todate) as $cutoff
+| [inputs | fromjson? // empty | select(type == "object") | select((.timestamp // "9" | tostring) >= $cutoff)] as $all
 | [$all[] | ev] as $e
 | def next($i): first($e[$i + 1:][] | select(.k == "say") | .t) // "(nothing typed after it)";
   {says: [$e[] | select(.k == "say") | .t],
@@ -240,7 +242,7 @@ cmd_scan() {
     skip=$(head -n "$n" "$f" | tail -n +$((start + 1)) | jq -R -r --arg id "$id" 'fromjson? | .sessionId? // empty | strings | select(. != $id)' | sort -u \
       | while IFS= read -r p; do printf '%s' "$p" | grep -Eq "$ID_RE" && [ -n "$(transcript "$p")" ] && echo "$p"; done \
       | jq -R -s -c 'split("\n") | map(select(. != ""))')
-    sum=$(head -n "$n" "$f" | tail -n +$((start + 1)) | jq -n -R -c --argjson skip "${skip:-[]}" "$SCAN_JQ") \
+    sum=$(head -n "$n" "$f" | tail -n +$((start + 1)) | jq -n -R -c --argjson skip "${skip:-[]}" --argjson days "$days" "$SCAN_JQ") \
       || { echo "interview.sh: could not read $f; skipped" >&2; continue; }
     nscan=$((nscan + 1))
     cwd=$(session_cwd "$f")
