@@ -5,9 +5,10 @@
 # require them). Exit 1 if anything is missing or differs, or if TARGETS names no block.
 #
 # Also warns, without changing the exit code, about each target repository on GitHub that has CI
-# workflows (at REF) but whose default branch requires no checks (NOCHECKS), or requires a check that
-# did not run on its latest commit (STALE: it blocks every merge). This asks GitHub through gh;
-# without a signed-in gh it says SKIPPED.
+# workflows (at REF) but whose default branch requires no checks, by ruleset or branch protection
+# (NOCHECKS); requires a check that ran neither on its latest commit nor on its latest merged pull
+# request (STALE: it blocks every merge); or shows no check running at all (IDLE). This asks GitHub
+# through gh; where gh cannot answer it says SKIPPED.
 #
 # To change a shared rule: edit shared/<block>.md, commit, then paste the block into each target
 # repository under that repository's own workflow (branch and PR where it uses them).
@@ -19,17 +20,23 @@ NL='
 '
 
 ci_check() {  # ci_check <repo top> <ref>: the warnings above
-  local top=$1 ref=$2 remote url r br out req ran c
+  local top=$1 ref=$2 remote url r br out req ran sha c fail
   if [ "$ref" = - ]; then ls "$top"/.github/workflows/*.y*ml >/dev/null 2>&1 || return 0
   else git -C "$top" ls-tree --name-only "$ref" .github/workflows/ 2>/dev/null | grep -q . || return 0
   fi
-  # the remote named in REF (upstream/main reads upstream), else origin
-  remote=origin
-  case $ref in */*) git -C "$top" remote get-url "${ref%%/*}" >/dev/null 2>&1 && remote=${ref%%/*} ;; esac
+  # the remote named in REF (upstream/main or refs/remotes/upstream/main reads upstream), else origin
+  remote=${ref#refs/remotes/}; remote=${remote%%/*}
+  case $ref in */*) git -C "$top" remote get-url "$remote" >/dev/null 2>&1 || remote=origin ;; *) remote=origin ;; esac
   url=$(git -C "$top" remote get-url "$remote" 2>/dev/null) || return 0
-  case $url in *github.com[:/]*) r=${url#*github.com[:/]}; r=${r%.git} ;; *) return 0 ;; esac
+  case $url in
+    https://github.com/*|git@github.com:*|ssh://git@github.com/*|ssh://git@ssh.github.com:443/*)
+      r=${url#https://github.com/}; r=${r#git@github.com:}; r=${r#ssh://git@github.com/}
+      r=${r#ssh://git@ssh.github.com:443/}; r=${r%/}; r=${r%.git} ;;
+    *) return 0 ;;   # not on github.com, or behind an ssh host alias
+  esac
   br=$(gh api "repos/$r" --jq .default_branch 2>/dev/null) \
     || { echo "SKIPPED  $r: has CI, but gh could not reach GitHub to see its required checks"; return 0; }
+  # required checks: rulesets, then classic branch protection
   if ! out=$(gh api "repos/$r/rules/branches/$br" \
       --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' 2>&1); then
     case $out in
@@ -39,11 +46,26 @@ ci_check() {  # ci_check <repo top> <ref>: the warnings above
     return 0
   fi
   req=$out
+  [ -n "$req" ] || req=$(gh api "repos/$r/branches/$br" --jq '.protection.required_status_checks.contexts[]?' 2>/dev/null)
+  # what ran: check runs and commit statuses on the branch tip and on the head of its latest merged
+  # pull request (CI that runs only on pull requests, or skips some paths, reports only there)
+  sha=$(gh api "repos/$r/pulls?state=closed&base=$br&sort=updated&direction=desc&per_page=20" \
+    --jq '[.[] | select(.merged_at)][0].head.sha // empty' 2>/dev/null)
+  ran= fail=0
+  for c in "$br" $sha; do
+    out=$(gh api "repos/$r/commits/$c/check-runs?per_page=100" --jq '.check_runs[].name' 2>/dev/null) || fail=1
+    ran="$ran$NL$out"
+    out=$(gh api "repos/$r/commits/$c/status" --jq '.statuses[].context' 2>/dev/null) || fail=1
+    ran="$ran$NL$out"
+  done
+  [ $fail = 0 ] || { echo "SKIPPED  $r: could not read which checks ran on $br"; return 0; }
+  printf '%s\n' "$ran" | grep -q . || {
+    echo "IDLE     $r: has workflow files, but no check ran on $br or its latest merged pull request (Actions off?); requiring checks there would block every merge"
+    return 0; }
   [ -n "$req" ] || { echo "NOCHECKS $r: has CI, but its $br requires no checks, so a failing pull request can merge"; return 0; }
-  ran=$(gh api "repos/$r/commits/$br/check-runs?per_page=100" --jq '.check_runs[].name' 2>/dev/null) || return 0
   printf '%s\n' "$req" | while IFS= read -r c; do
     printf '%s\n' "$ran" | grep -qxF -- "$c" \
-      || echo "STALE    $r: $br requires the check '$c', which did not run on its latest commit; if the job was renamed or removed, every merge is blocked"
+      || echo "STALE    $r: $br requires the check '$c', which ran neither on its latest commit nor on its latest merged pull request; if the job was renamed or removed, every merge is blocked"
   done
 }
 

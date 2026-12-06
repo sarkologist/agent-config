@@ -97,7 +97,7 @@ bash feedback/interview-test.sh           # interview.sh and agent-feedback.sh
 bash shared-check-test.sh                 # shared-check.sh's CI warnings
 ```
 
-CI (`.github/workflows/checks.yml`) runs the three test scripts on macOS and Ubuntu, and the shared-block
+CI (`.github/workflows/checks.yml`) runs the four test scripts on macOS and Ubuntu, and the shared-block
 check against this repository's own copies, on every pull request and push to `main`.
 
 `./link.sh --apply` creates missing links. When a copy shows `DIFFERS`, an app or a person changed the

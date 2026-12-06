@@ -39,6 +39,8 @@ jobs:
         with:
           persist-credentials: false
       - name: shared blocks match this repository's copies
+        env:
+          GH_TOKEN: ${{ github.token }}   # read-only, for shared-check's CI-ruleset warnings
         # Only this repository's own copies: the default shared/targets names other local checkouts.
         # Keep these lines in step with the copies AGENTS.md lists under "To change a shared rule".
         run: |
