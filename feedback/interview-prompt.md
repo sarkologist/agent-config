@@ -7,6 +7,8 @@ Answer briefly and concretely. Where nothing applies, write "nothing": an invent
 ## Entries
 For each entry: what were you trying to do, what did the rule or hook make you do instead, and was it right? If the refusal was correct but its message did not tell you what to do next, say what it should have said.
 
+Entries of kind `signal` were not logged by you: a scan of your transcript found the user interrupting you, rejecting a tool call or correcting you, or a run of failed tool calls. For each: what did you do just before, what did the user want instead, and what caused the gap: a rule you followed (quote it), missing context, the harness, or your own judgment? Say so plainly when a rule you followed correctly made the outcome worse.
+
 ## Rules
 Which rules, in this session, were unclear, conflicted with each other or with the task, cost effort without protecting anything, or did you bend without logging it? What happened each time?
 
