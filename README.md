@@ -94,9 +94,10 @@ to the plain name and fill in your own paths.
 bash ~/.claude/hooks/git-policy-test.sh   # the hook's own tests
 bash ~/.claude/hooks/checkout-lease-test.sh
 bash feedback/interview-test.sh           # interview.sh and agent-feedback.sh
+bash shared-check-test.sh                 # shared-check.sh's CI warnings
 ```
 
-CI (`.github/workflows/checks.yml`) runs the three test scripts on macOS and Ubuntu, and the shared-block
+CI (`.github/workflows/checks.yml`) runs the four test scripts on macOS and Ubuntu, and the shared-block
 check against this repository's own copies, on every pull request and push to `main`.
 
 `./link.sh --apply` creates missing links. When a copy shows `DIFFERS`, an app or a person changed the
@@ -108,8 +109,11 @@ live file: copy it into the repo, review, commit.
 `<!-- shared:NAME -->` and `<!-- /shared:NAME -->`. They are copied, not imported: cloud sessions,
 Cowork and other contributors see only the repository's own file. `shared/targets` lists which
 repository carries which block, read at which ref. `./shared-check.sh` reports any copy that is
-missing or differs. To change a rule, edit the block here first, then paste it into each repository
-under that repository's own workflow.
+missing or differs. It also asks GitHub, through `gh` and so over the network, about each target
+repository with CI, as the `pr-workflow` block asks: `NOCHECKS` when its default branch requires no
+checks, `STALE` when it requires one that no longer runs, `IDLE` when no check runs at all, and
+`SKIPPED` when gh cannot answer or the repository is exempt. To change a rule, edit the block here first, then paste it into each
+repository under that repository's own workflow.
 
 ## Left out
 

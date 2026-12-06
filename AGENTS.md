@@ -17,19 +17,22 @@ Rules for working on this repository. What it holds and how it is wired up is in
 <!-- shared:pr-workflow -->
 - Work on a feature branch, in a git worktree if the tree holds edits you did not make; never commit to the default branch.
 - Land every change through a pull request; leave merging to the user unless the repository says otherwise.
+- Where the repository has CI and GitHub allows it (a public repository, or a paid plan), its default branch requires the CI jobs that run on every pull request, by a ruleset or branch protection, so a pull request cannot merge until they pass. These are repository settings: ask before creating or changing one. A required job that stops running blocks every merge, so to rename or remove one, keep it running until the requirement changes: add the new job, merge, switch the requirement, then remove the old job. `shared-check.sh` in agent-config warns about either gap.
+- Where the repository lets agents merge, you may turn on auto-merge instead of waiting for CI, once the review below and its fixes are done, and only where the pull request's base branch requires all of those jobs: elsewhere it can merge with some still red, or at once. Where the repository's auto-merge setting is off, ask before turning it on. To push more after turning auto-merge on, turn it off first and have the new commits reviewed; clean up once it has merged.
 - Before handing back, get a review from an independent agent, unless the repository exempts the change: a fresh, read-only session with no implementation context, pointed at the change and at what is risky in it. Verify each finding against the code, fix what holds (with a test) or record why not, report the outcome in the PR, and re-review after fixes. The repository names the reviewer command and any round limit.
 <!-- /shared:pr-workflow -->
 
 ## This repository
 
 - Reviewer: a fresh subagent (Agent tool) given only the PR number, the diff and what is risky in it, never your reasoning. At most two review rounds; if findings remain after the second, report them in the PR and to the user.
-- CI (`.github/workflows/checks.yml`) runs the hook and feedback tests on macOS (bash 3.2) and Ubuntu (bash 5), and `./shared-check.sh` against this repository's own copies, on every PR and push to `main`. A PR is not ready until CI is green.
+- CI (`.github/workflows/checks.yml`) runs the hook, feedback and shared-check tests on macOS (bash 3.2) and Ubuntu (bash 5), and `./shared-check.sh` against this repository's own copies, on every PR and push to `main`. A PR is not ready until CI is green; the `CI must pass` ruleset on `main` blocks merging until its three jobs pass.
 - To iterate before pushing, run the checks on your checkout's own files, by absolute path: the session may still be in the main checkout, and the live hooks under `~/.claude/hooks/` are links into it, not into your worktree.
 
   ```bash
   bash <your checkout>/claude/hooks/git-policy-test.sh
   bash <your checkout>/claude/hooks/checkout-lease-test.sh
   bash <your checkout>/feedback/interview-test.sh
+  bash <your checkout>/shared-check-test.sh
   ```
 
   `./link.sh` checks the live links, which point into the main checkout: after a merge that adds, moves or renames a linked file, run it there and `./link.sh --apply` to create missing links (in a worktree it reports the links as `OTHERLINK` and the machine-specific files as `LOCAL`).
