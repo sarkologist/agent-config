@@ -269,10 +269,10 @@ check "in a new transcript, lines older than the window are left out, recent one
 check "compaction summaries are left out" sh -c "! grep -q 'being continued' '$f'"
 check "a rejection ends a run of failures" [ -z "$(sig "failed tool calls in a row")" ]
 printf '%s\n' '{"type":"user","message":{"content":"one more"}}' >> "$P/sc5.jsonl"; hours_ago 2 "$P/sc5.jsonl"
-cp "$T/state/scanned" "$T/scanned-before"
+cp "$T/state/scanned" "$T/scanned-before"; cp "$T/state/last-scan" "$T/last-before"
 out=$(AGENT_FEEDBACK_LOG=/dev/null/x "$SH" "$IV" scan 2>&1); rc=$?
 check "a scan whose signals cannot be logged fails and marks nothing read" \
-  sh -c "[ $rc = 2 ] && echo \"\$1\" | grep -q 'nothing marked read' && cmp -s '$T/scanned-before' '$T/state/scanned'" _ "$out"
+  sh -c "[ $rc = 2 ] && echo \"\$1\" | grep -q 'nothing marked read' && cmp -s '$T/scanned-before' '$T/state/scanned' && cmp -s '$T/last-before' '$T/state/last-scan'" _ "$out"
 mkdir "$T/state/scan.lock"
 check "a second scan at once refuses" sh -c "! '$SH' '$IV' scan 2>/dev/null"
 rmdir "$T/state/scan.lock"
@@ -287,14 +287,21 @@ check "a rejection outranks a session with a few more ordinary entries" \
   sh -c "[ \$(echo \"\$1\" | grep -n 'interview sc4\$' | cut -d: -f1) -lt \$(echo \"\$1\" | grep -n 'interview many\$' | cut -d: -f1) ]" _ "$out"
 old=$(jq -n -r 'now - 10 * 86400 | todate')
 printf '%s\n' '{"type":"user","timestamp":"'"$old"'","message":{"content":"old line in a seen transcript"}}' >> "$P/sc5.jsonl"; hours_ago 2 "$P/sc5.jsonl"
-printf '%s\n' '{"type":"user","timestamp":"'"$old"'","message":{"content":"said while still active"}}' > "$P/sc6.jsonl"
+printf '%s\n' '{"type":"user","timestamp":"'"$(jq -n -r 'now - 15 * 86400 | todate')"'","message":{"content":"too old even for the kept cutoff"}}' \
+  '{"type":"user","timestamp":"'"$old"'","message":{"content":"said while still active"}}' > "$P/sc6.jsonl"
+touch "$P/sc1.jsonl"   # seen before, active now
 "$SH" "$IV" scan >/dev/null 2>&1
-hours_ago 2 "$P/sc6.jsonl"; "$SH" "$IV" scan >/dev/null 2>&1
+check "a seen transcript that is active keeps its place" sh -c "[ \$(awk -F'\t' '\$1 == \"sc1\" { n = \$2 } END { print n }' '$T/state/scanned') -gt 0 ]"
+check "a new transcript skipped as active keeps this scan's cutoff" grep -qE '^sc6	0	[0-9]+$' "$T/state/scanned"
+# move sc6's kept cutoff back 12 days: the next scan must use it, so the 10-day-old line is read
+printf 'sc6\t0\t%s\n' "$(jq -n 'now - 12 * 86400 | floor')" >> "$T/state/scanned"
+hours_ago 2 "$P/sc6.jsonl" "$P/sc1.jsonl"; "$SH" "$IV" scan >/dev/null 2>&1
 check "a transcript already seen is read from where the last scan stopped, however old" sh -c "cat '$T'/state/scans/*.md | grep -qx -- '- old line in a seen transcript'"
-check "a transcript skipped as active is read in full once it is not" sh -c "cat '$T'/state/scans/*.md | grep -qx -- '- said while still active'"
+check "a transcript skipped as active is read from its kept cutoff once it is not" \
+  sh -c "cat '$T'/state/scans/*.md | grep -qx -- '- said while still active' && ! cat '$T'/state/scans/*.md | grep -q 'too old even'"
 jq -n -r 'now - 20 * 86400 | floor' > "$T/state/last-scan"
-printf '%s\n' '{"type":"user","timestamp":"'"$(jq -n -r 'now - 12 * 86400 | todate')"'","message":{"content":"from before a missed scan"}}' > "$P/sc7.jsonl"; hours_ago 2 "$P/sc7.jsonl"
-check "after a missed scan, a new transcript is read back to the last scan" grep -qx -- '- from before a missed scan' "$(scan)"
+printf '%s\n' '{"type":"user","timestamp":"'"$(jq -n -r 'now - 12 * 86400 | todate')"'","message":{"content":"from before a missed scan"}}' > "$P/sc7.jsonl"; hours_ago 288 "$P/sc7.jsonl"
+check "after a missed scan, a transcript last changed before the window is read back to the last scan" grep -qx -- '- from before a missed scan' "$(scan)"
 check "a complete scan records when it started" sh -c "[ \$(cat '$T/state/last-scan') -gt \$(jq -n 'now - 3600 | floor') ]"
 check "a session id with a space is never used" sh -c "! '$SH' '$IV' run --dry-run --max 50 | grep -q 'would interview abc'"
 check "no scan leaves pending files behind" sh -c "! ls '$T'/state/scans/*.signals '$T'/state/scans/*.scanned '$T'/state/scans/*.part >/dev/null 2>&1"

@@ -16,13 +16,14 @@
 #       (default 5) caps the interviews of one run; the rest wait.
 #       --dry-run lists what would be interviewed and books nothing.
 #   interview.sh scan [--days N]
-#       Reads the transcripts changed in the last N days (default 8), from where the last scan
-#       stopped, skipping those still active. In a transcript no scan has seen yet, lines from before
-#       N days ago, or before the last scan if that was earlier, are skipped (so one touched in bulk
-#       is not read from its start); one skipped as active is read in full next time. Logs, as kind
+#       Reads the transcripts changed since N days ago (default 8) or the last scan, if earlier, from
+#       where the last scan stopped, skipping those still active. In a transcript no scan has read
+#       yet, lines from before that point are skipped (so one touched in bulk is not read from its
+#       start); one skipped as active or unreadable keeps that point for the next scan. Logs, as kind
 #       "signal", what no agent reports about itself: the user interrupting it, the user rejecting a
-#       tool call (each with what the user typed next), and runs of 5 or more failed tool calls. Writes everything the user typed, by session,
-#       to $STATE/scans/<date>-<time>-<pid>.md, for the weekly task to spot corrections and flag them.
+#       tool call (each with what the user typed next), and runs of 5 or more failed tool calls.
+#       Writes everything the user typed, by session, to $STATE/scans/<date>-<time>-<pid>.md, for the
+#       weekly task to spot corrections and flag them.
 #   interview.sh flag <session> "<what the user corrected>"
 #       Logs a "user correction" signal for that session, so the next run interviews it.
 #   interview.sh digest-input
@@ -223,11 +224,12 @@ cmd_scan() {
   trap 'rm -rf "$STATE/scan.lock"' EXIT
   rm -f "$STATE"/scans/*.part "$STATE"/scans/*.signals "$STATE"/scans/*.scanned   # a killed scan's; redone below
   touch "$STATE/scanned"
-  local out f id start n sum cwd note kind n_streak skip c cut last started nscan=0 nsig=0 nactive=0
+  local out f id rec start n sum cwd note kind n_streak skip c cut last started listdays keep nscan=0 nsig=0 nactive=0
   started=$(date +%s)
   last=$(cat "$STATE/last-scan" 2>/dev/null); case $last in ''|*[!0-9]*) last= ;; esac
   # the cutoff for transcripts no scan has seen: N days ago, or the last scan if that was earlier
   cut=$((started - days * 86400)); [ -n "$last" ] && [ "$last" -lt "$cut" ] && cut=$last
+  listdays=$(( (started - cut) / 86400 + 1 ))   # list every transcript changed since then
   out=$STATE/scans/$(date -u +%Y-%m-%d-%H%M%S)-$$.md
   # Signals and read marks are held back until the scan file is in place, so a scan killed midway
   # leaves no transcript marked read whose user messages nobody saw.
@@ -240,13 +242,15 @@ cmd_scan() {
   while IFS= read -r f; do
     id=$(basename "$f" .jsonl)
     printf '%s' "$id" | grep -Eq "$ID_RE" || continue
-    start=$(awk -F'\t' -v s="$id" '$1 == s { n = $2; f = 1 } END { print f ? n + 0 : -1 }' "$STATE/scanned")
+    # $STATE/scanned: id, lines read, and for a transcript not read yet the cutoff it keeps
+    rec=$(awk -F'\t' -v s="$id" '$1 == s { n = $2; k = $3; f = 1 } END { if (!f) print "-1 new"; else print n + 0, (k ~ /^[0-9]+$/ ? k : "null") }' "$STATE/scanned")
+    start=${rec% *}; c=${rec#* }
+    if [ "$start" = -1 ]; then start=0; c=$cut; printf -v keep '%s\t0\t%s' "$id" "$cut"; else keep=; fi
     if [ -n "$(find "$f" -mmin -"$MIN_AGE" 2>/dev/null)" ]; then
       nactive=$((nactive + 1))
-      [ "$start" = -1 ] && printf '%s\t0\n' "$id" >> "$out.scanned"   # seen: read in full next time
+      [ -n "$keep" ] && printf '%s\n' "$keep" >> "$out.scanned"   # read from its cutoff next time
       continue
     fi
-    if [ "$start" = -1 ]; then start=0; c=$cut; else c=null; fi
     n=$(wc -l < "$f" | tr -d ' ')
     [ "$n" -lt "$start" ] && start=0   # the transcript was replaced
     [ "$n" -gt "$start" ] || continue
@@ -254,7 +258,7 @@ cmd_scan() {
       | while IFS= read -r p; do printf '%s' "$p" | grep -Eq "$ID_RE" && [ -n "$(transcript "$p")" ] && echo "$p"; done \
       | jq -R -s -c 'split("\n") | map(select(. != ""))')
     sum=$(head -n "$n" "$f" | tail -n +$((start + 1)) | jq -n -R -c --argjson skip "${skip:-[]}" --argjson cutoff "$c" "$SCAN_JQ") \
-      || { echo "interview.sh: could not read $f; skipped" >&2; continue; }
+      || { echo "interview.sh: could not read $f; skipped" >&2; [ -n "$keep" ] && printf '%s\n' "$keep" >> "$out.scanned"; continue; }
     nscan=$((nscan + 1))
     cwd=$(session_cwd "$f")
     for kind in ints:"interrupted by the user" rejs:"tool call rejected by the user"; do
@@ -267,7 +271,7 @@ cmd_scan() {
     fi
     jq -r --arg id "$id" --arg cwd "$cwd" 'select(.says | length > 0) | "\n## \($id)\n\n- cwd: \($cwd)\n" + (.says | map("- " + .) | join("\n"))' <<<"$sum" >> "$out.part"
     printf '%s\t%s\n' "$id" "$n" >> "$out.scanned"
-  done < <(find "$PROJECTS" -mindepth 2 -maxdepth 2 -name '*.jsonl' -mtime -"$days" 2>/dev/null | sort)
+  done < <(find "$PROJECTS" -mindepth 2 -maxdepth 2 -name '*.jsonl' -mtime -"$listdays" 2>/dev/null | sort)
   mv -f "$out.part" "$out"
   mkdir -p "$(dirname "$LOG")" && cat "$SIGNAL_LOG" >> "$LOG" \
     || die "could not add the signals to $LOG; nothing marked read, so the next scan redoes this one"
