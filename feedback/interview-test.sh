@@ -148,29 +148,36 @@ out=$("$SH" "$IV" digest-input)
 check "with no digest yet, says so" sh -c "echo \"\$1\" | grep -qx '# Open items: none, no digest yet'" _ "$out"
 check "first digest shows every log line and every interview" \
   sh -c "echo \"\$1\" | grep -q 'Log entries 1-$(wc -l < "$AGENT_FEEDBACK_LOG" | tr -d ' ')' && [ \$(echo \"\$1\" | grep -c '^## .*/interviews/') = $(ls "$T"/state/interviews/*/*.md | wc -l | tr -d ' ') ]" _ "$out"
-err=$("$SH" "$IV" digest-done 2>&1 >/dev/null)
-check "digest-done warns when no digest was written" sh -c "echo \"\$1\" | grep -q 'no new digest'" _ "$err"
+err=$("$SH" "$IV" digest-done 2>&1 >/dev/null); rc=$?
+check "digest-done refuses while there is no digest, saying so" sh -c "[ $rc != 0 ] && echo \"\$1\" | grep -q 'no digest in' && [ -f '$T/state/digest-pending' ]" _ "$err"
 mkdir -p "$T/state/digests"
-"$SH" "$IV" digest-input >/dev/null
+printf 'not a digest\n' > "$T/state/digests/notes.md"
 printf '# Digest\n\n## Groups\nx\n' > "$T/state/digests/2026-01-04.md"
 err=$("$SH" "$IV" digest-done 2>&1 >/dev/null)
 check "digest-done warns when the digest has no Open list" sh -c "echo \"\$1\" | grep -q 'has no \"## Open\" list'" _ "$err"
 out=$("$SH" "$IV" digest-input)
-check "a digest without an Open list is named" sh -c "echo \"\$1\" | grep -q '2026-01-04.md has no'" _ "$out"
-printf '# Digest\n\n## Open\n- item one: waits on merge\n- item two\n\n## Notes\nnot open\n' > "$T/state/digests/2026-01-11.md"
+check "a digest without an Open list is named, and other .md files are not digests" sh -c "echo \"\$1\" | grep -q '2026-01-04.md has no'" _ "$out"
+check "digest-done refuses, keeping it pending, when no digest was written since" \
+  sh -c "! '$SH' '$IV' digest-done 2>/dev/null && [ -f '$T/state/digest-pending' ]"
+printf '# Digest\n\n## Open questions\n- a question\n\n## Groups\n- g\n\n## Open\n- item one: waits on merge\n- item two\n\n## Notes\nnot open\n' > "$T/state/digests/2026-01-11.md"
 err=$("$SH" "$IV" digest-done 2>&1 >/dev/null)
 check "digest-done is quiet for a new digest with an Open list" [ -z "$err" ]
 AGENT_FEEDBACK_SESSION=s6 fb harness h "after the digest" >/dev/null
 out=$("$SH" "$IV" digest-input)
-check "the latest digest's Open list is printed, and nothing after it" \
-  sh -c "echo \"\$1\" | grep -q '^# Open items from .*2026-01-11.md' && echo \"\$1\" | grep -qx -- '- item two' && ! echo \"\$1\" | grep -q 'not open'" _ "$out"
+check "the latest digest's Open list is printed, not a heading that starts with Open, and nothing after it" \
+  sh -c "echo \"\$1\" | grep -q '^# Open items from .*2026-01-11.md' && echo \"\$1\" | grep -qx -- '- item two' && ! echo \"\$1\" | grep -q 'a question' && ! echo \"\$1\" | grep -q 'not open'" _ "$out"
 check "next digest shows only what came after" \
   sh -c "echo \"\$1\" | grep -q 'after the digest' && ! echo \"\$1\" | grep -q 'had to list' && ! echo \"\$1\" | grep -q '^## '" _ "$out"
-"$SH" "$IV" digest-done >/dev/null 2>&1
+printf '# Digest\n\n## Open questions\n- q\n' > "$T/state/digests/2026-01-11.md"
+err=$("$SH" "$IV" digest-done 2>&1 >/dev/null); rc=$?
+check "a digest rewritten under the same name counts as new; Open questions is not an Open list" \
+  sh -c "[ $rc = 0 ] && echo \"\$1\" | grep -q 'has no \"## Open\" list'" _ "$err"
 out=$("$SH" "$IV" digest-input 2>&1)
-check "no new log lines: no head error" sh -c "! echo \"\$1\" | grep -q 'illegal'" _ "$out"
-err=$("$SH" "$IV" digest-done 2>&1 >/dev/null)
-check "digest-done warns when the latest digest is the one digest-input read" sh -c "echo \"\$1\" | grep -q 'no new digest'" _ "$err"
+check "no new log lines: says so, no head error" sh -c "echo \"\$1\" | grep -q 'Log entries: none new' && ! echo \"\$1\" | grep -q 'illegal'" _ "$out"
+rm -f "$T/state/digest-pending-last"
+err=$("$SH" "$IV" digest-done 2>&1 >/dev/null); rc=$?
+check "without digest-input's record, digest-done goes ahead and says it cannot tell" \
+  sh -c "[ $rc = 0 ] && echo \"\$1\" | grep -q 'cannot tell'" _ "$err"
 check "digest-done without digest-input refuses" sh -c "! '$SH' '$IV' digest-done 2>/dev/null"
 
 echo "== scan"
