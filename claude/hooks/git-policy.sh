@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # git-policy.sh: PreToolUse hook for Claude Code and Codex. Denies:
-#   rule 1 default-branch:  git commit/push or gh pr merge targeting the default branch of an allowlisted repo
+#   rule 1 default-branch:  git commit/push targeting the default branch of an allowlisted repo; merging a
+#                           pull request there (gh pr merge, with -R, a PR URL or GH_REPO too; gh api REST or
+#                           GraphQL merges; not the desktop app's set_auto_merge tool, which is not Bash)
 #   rule 2 push-consent:    any git push in an allowlisted repo whose entry lacks the `push` flag
 #   rule 3 blanket-staging: git add -A/--all/./:/ and git commit -a/--all, in any repo
 #   rule 4 immutable-dir:   Edit/Write/apply_patch/shell writes to paths under immutable globs
@@ -473,29 +475,91 @@ is_default() {
 }
 
 ALLOW_LOADED= NAL=0
+al_load() {  # reads the allowlist once -> AL (common dirs), AL_P (push flags), AL_TOP (paths), NAL
+  local line out flag
+  [ -n "$ALLOW_LOADED" ] && return
+  ALLOW_LOADED=1
+  [ -r "$REPOS_FILE" ] || return
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    trim "$line"
+    case $TRIM in ''|'#'*) continue ;; esac
+    flag=
+    case $line in *$'\t'*) trim "${line#*$'\t'}"; flag=$TRIM; trim "${line%%$'\t'*}" ;; esac
+    resolve "$TRIM" /
+    out=$(git -C "$RES" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
+    AL[NAL]=$out AL_P[NAL]=0 AL_TOP[NAL]=$RES
+    [ "$flag" = push ] && AL_P[NAL]=1
+    NAL=$((NAL+1))
+  done < "$REPOS_FILE"
+}
+
 is_allowlisted() {  # is_allowlisted COMMONDIR -> AL_PUSHOK=1 if its entry carries the push flag
-  local line i out flag
-  if [ -z "$ALLOW_LOADED" ]; then
-    ALLOW_LOADED=1
-    if [ -r "$REPOS_FILE" ]; then
-      while IFS= read -r line || [ -n "$line" ]; do
-        line=${line%$'\r'}
-        trim "$line"
-        case $TRIM in ''|'#'*) continue ;; esac
-        flag=
-        case $line in *$'\t'*) trim "${line#*$'\t'}"; flag=$TRIM; trim "${line%%$'\t'*}" ;; esac
-        resolve "$TRIM" /
-        out=$(git -C "$RES" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
-        AL[NAL]=$out AL_P[NAL]=0
-        [ "$flag" = push ] && AL_P[NAL]=1
-        NAL=$((NAL+1))
-      done < "$REPOS_FILE"
-    fi
-  fi
+  local i
+  al_load
   AL_PUSHOK=0
   for ((i = 0; i < NAL; i++)); do
     [ "${AL[i]}" = "$1" ] && { AL_PUSHOK=${AL_P[i]}; return 0; }
   done
+  return 1
+}
+
+# slug URL|[HOST/]OWNER/REPO -> SLUG=owner/repo, lowercased (GitHub ignores case); 1 if none.
+# The host is dropped: a name that matches on another host is refused too, which errs safe.
+slug() {
+  local u=$1 o r sl=/
+  SLUG=
+  case $u in ''|*"$UNK"*|*'$'*) return 1 ;; esac
+  u=${u%/}; u=${u%.git}; u=${u%/}
+  u=${u//:/$sl}
+  case $u in */*) ;; *) return 1 ;; esac
+  r=${u##*/} o=${u%/*}; o=${o##*/}
+  [ -n "$o" ] && [ -n "$r" ] || return 1
+  SLUG=$(printf '%s/%s' "$o" "$r" | tr '[:upper:]' '[:lower:]')
+}
+
+remote_slugs() {  # remote_slugs DIR -> RS (owner/repo of each remote URL of DIR's repo, one per line)
+  local k u
+  RS=
+  while IFS=' ' read -r k u; do
+    slug "$u" && RS=$RS$SLUG$NL
+  done <<EOF
+$(git -C "$1" config --get-regexp '^remote\..*\.(push)?url$' 2>/dev/null)
+EOF
+}
+
+SL_LOADED= NSL=0
+slug_hit() {  # slug_hit OWNER/REPO -> 0 and HIT_TOP if a remote of an allowlisted checkout is that repo
+  local i s
+  if [ -z "$SL_LOADED" ]; then
+    SL_LOADED=1
+    al_load
+    for ((i = 0; i < NAL; i++)); do
+      remote_slugs "${AL_TOP[i]}"
+      for s in $RS; do SL[NSL]=$s SL_TOP[NSL]=${AL_TOP[i]}; NSL=$((NSL+1)); done
+    done
+  fi
+  for ((i = 0; i < NSL; i++)); do
+    [ "${SL[i]}" = "$1" ] && { HIT_TOP=${SL_TOP[i]}; return 0; }
+  done
+  return 1
+}
+
+# repo_hit TARGET -> 0 and HIT_TOP, HIT_WHAT if gh, told to act on TARGET, acts on an allowlisted
+# repository. TARGET is a -R value or URL, or empty for gh's default: GH_REPO, else the repository
+# of the current directory (allowlisted itself, or another clone whose remote is an allowlisted one).
+repo_hit() {
+  local t=$1 s
+  [ -n "$t" ] || t=$SEG_GHREPO
+  [ -n "$t" ] || t=$GHREPO_EXP
+  if [ -n "$t" ]; then
+    slug "$t" && slug_hit "$SLUG" && { HIT_WHAT=$SLUG; return 0; }
+    return 1
+  fi
+  repo_info "$CURDIR" || return 1
+  is_allowlisted "$RI_CDIR" && { HIT_TOP=$RI_TOP HIT_WHAT=$RI_TOP; return 0; }
+  remote_slugs "$CURDIR"
+  for s in $RS; do slug_hit "$s" && { HIT_WHAT=$s; return 0; }; done
   return 1
 }
 
@@ -829,8 +893,7 @@ r5_local() {  # r5_local SUB DIR ARGS... -> rules 5 and 6 on non-push git subcom
 
 do_gh() {  # do_gh ARGS... -> rules 1 and 6 on gh subcommands
   GITCMDS=$((GITCMDS + 1))
-  local t ext=0
-  for t; do case $t in -R|--repo|-R?*|--repo=*) ext=1 ;; esac; done
+  local t
   nonopt "-R --repo" "$@"
   case ${NO[0]}:${NO[1]} in
     repo:delete|repo:rename) deny 6 "gh repo ${NO[1]} cannot be cleanly undone (links and clones break); ask the user" ;;
@@ -841,15 +904,104 @@ do_gh() {  # do_gh ARGS... -> rules 1 and 6 on gh subcommands
     release:create|release:edit|release:delete|release:upload|release:delete-asset)
       deny 6 "gh release ${NO[1]} publishes or changes a release that others may already have fetched; ask the user" ;;
     workflow:run) deny 6 "gh workflow run triggers CI jobs that may deploy or publish; ask the user" ;;
-    pr:merge)
-      [ $ext = 0 ] && repo_info "$CURDIR" && is_allowlisted "$RI_CDIR" &&
-        deny 1 "gh pr merge in allowlisted (public) repo $RI_TOP merges into a shared branch; ask the user" ;;
+    pr:merge) gh_merge "$@" ;;
+    api:*) gh_api "${@:2}" ;;
   esac
+}
+
+# gh_merge ARGS... -> rule 1 on gh pr merge (--auto included) into an allowlisted repository,
+# whichever way gh is pointed at it: -R/--repo, a pull request URL, GH_REPO or the current directory
+gh_merge() {
+  local t prev= tg= u='^https?://[^/]+/[^/]+/[^/]+/pull/[0-9]+'
+  for t; do
+    case $prev in -R|--repo) tg=$tg$t$NL ;; esac
+    prev=$t
+    case $t in
+      --repo=*) tg=$tg${t#--repo=}$NL ;;
+      -R?*) tg=$tg${t#-R}$NL ;;
+      *) [[ $t =~ $u ]] && tg=$tg${BASH_REMATCH[0]%/pull/*}$NL ;;
+    esac
+  done
+  if [ -z "$tg" ]; then
+    repo_hit "" || return
+  else
+    local IFS=$NL hit=
+    for t in $tg; do repo_hit "$t" && { hit=1; break; }; done
+    [ -n "$hit" ] || return
+  fi
+  deny 1 "gh pr merge into $HIT_WHAT, which is allowlisted (public) repo $HIT_TOP, merges into a shared branch; ask the user"
+}
+
+# gh_api ARGS... (after `api`) -> rule 1 on API calls that merge a pull request or a branch:
+# REST PUT repos/O/R/pulls/N/merge or POST repos/O/R/merges into an allowlisted repository, and
+# GraphQL mergePullRequest, enablePullRequestAutoMerge, enqueuePullRequest or mergeBranch, whose
+# node ids do not say which repository, so those are refused while any repository is allowlisted
+gh_api() {
+  local t m= f=0 ep= txt= nx= o r re='^repos/([^/]+)/([^/?]+)/(pulls/[^/]+/merge|merges)/?([?].*)?$'
+  for t; do
+    if [ -n "$nx" ]; then
+      case $nx in
+        m) m=$t ;;
+        f|F|i) f=1; gh_api_text "$nx" "$t" ;;
+      esac
+      nx=; continue
+    fi
+    case $t in
+      -X|--method) nx=m ;;
+      -X*) m=${t#-X} ;;
+      --method=*) m=${t#--method=} ;;
+      -f|--raw-field) nx=f ;;
+      -F|--field) nx=F ;;
+      --input) nx=i ;;
+      -f?*) f=1; gh_api_text f "${t#-f}" ;;
+      -F?*) f=1; gh_api_text F "${t#-F}" ;;
+      --raw-field=*) f=1; gh_api_text f "${t#*=}" ;;
+      --field=*) f=1; gh_api_text F "${t#*=}" ;;
+      --input=*) f=1; gh_api_text i "${t#*=}" ;;
+      -H|--header|-q|--jq|-t|--template|--hostname|--cache|-p|--preview) nx=x ;;
+      -*) ;;
+      *) [ -z "$ep" ] && ep=$t ;;
+    esac
+  done
+  if [ "$ep" = graphql ]; then
+    case $txt in
+      *mergePullRequest*|*enablePullRequestAutoMerge*|*enqueuePullRequest*|*mergeBranch*)
+        al_load
+        [ $NAL -gt 0 ] && deny 1 "gh api graphql merges a pull request or branch, and its node id does not say into which repository, so it is refused while any repository is allowlisted; use gh pr merge, which the hook can check, or ask the user" ;;
+    esac
+    return
+  fi
+  ep=${ep#https://api.github.com/}; ep=${ep#/}
+  [[ $ep =~ $re ]] || return
+  o=${BASH_REMATCH[1]} r=${BASH_REMATCH[2]}
+  m=$(printf '%s' "$m" | tr '[:lower:]' '[:upper:]')
+  [ -n "$m" ] || { [ $f = 1 ] && m=POST || m=GET; }
+  case $m in GET|HEAD) return ;; esac
+  case $o/$r in
+    '{owner}/{repo}'|':owner/:repo') repo_hit "" || return ;;
+    *) repo_hit "$o/$r" || return ;;
+  esac
+  deny 1 "gh api $m ${BASH_REMATCH[3]} merges into $HIT_WHAT, which is allowlisted (public) repo $HIT_TOP; ask the user"
+}
+
+gh_api_text() {  # gh_api_text f|F|i VALUE -> appends VALUE to txt, or the file it names (F key=@file, i file)
+  local p=
+  case $1 in
+    i) p=$2 ;;
+    F) case $2 in *=@*) p=${2#*=@} ;; esac ;;
+  esac
+  txt=$txt$2$NL
+  [ -n "$p" ] && [ "$p" != - ] || return 0
+  resolve "$p" "$CURDIR"
+  case $RES in *"$UNK"*) return 0 ;; esac
+  [ -f "$RES" ] && [ -r "$RES" ] && txt=$txt$(head -c 65536 "$RES" 2>/dev/null)$NL
+  return 0
 }
 
 # ---------------------------------------------------------------- segment processing
 CURDIR=$BASE
 DSN=0
+SEG_GHREPO= GHREPO_EXP=$GH_REPO   # GH_REPO for this segment / exported (or inherited) for the tool call
 
 nonopt() {  # nonopt "VALUE_OPTS" ARGS... -> NO (non-option args)
   local vo=" $1 " t skip=0 dd=0
@@ -968,10 +1120,13 @@ process_segs() {  # process_segs FIRST END LEVEL
     done
     check_paths "redirection" "$CURDIR" "${W[@]}"
     # strip wrappers and assignments
-    i=0; nw=${#w[@]}
+    i=0; nw=${#w[@]}; SEG_GHREPO=
     while [ $i -lt $nw ]; do
       t=${w[i]}
-      if [[ $t =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then i=$((i+1)); continue; fi
+      if [[ $t =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+        case $t in GH_REPO=*) SEG_GHREPO=${t#GH_REPO=} ;; esac
+        i=$((i+1)); continue
+      fi
       case ${t##*/} in
         env|command|builtin|exec|nohup|time|sudo)
           cmd=${t##*/}; i=$((i+1))
@@ -1000,6 +1155,7 @@ process_segs() {  # process_segs FIRST END LEVEL
         esac ;;
       git) do_git "$lvl" "${args[@]}" ;;
       gh) do_gh "${args[@]}" ;;
+      export) for nx in "${args[@]}"; do case $nx in GH_REPO=*) GHREPO_EXP=${nx#GH_REPO=} ;; esac; done ;;
       bash|sh|zsh)
         j=0 hasc=0
         while [ $j -lt ${#args[@]} ]; do
