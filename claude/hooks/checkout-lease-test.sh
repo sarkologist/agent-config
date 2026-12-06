@@ -56,8 +56,8 @@ run deny  "B writes a new file in a new subdirectory" "$(ed B Write "$R" "$R/new
 run deny  "B uses a relative path" "$(ed B MultiEdit "$R" "a.txt")"
 run deny  "B edits a notebook" "$(jq -nc --arg c "$R" '{hook_event_name:"PreToolUse",session_id:"B",tool_name:"NotebookEdit",cwd:$c,tool_input:{notebook_path:"n.ipynb"}}')"
 msg=$(ed B Edit "$R" "$R/a.txt" | "$SH" "$HOOK")
-case $msg in *'worktree add'*'stash push -u -m'*'git stash list'*change_directory*'not EnterWorktree'*) PASS=$((PASS+1)); echo "PASS refusal names the worktree command, the stash carry-over, change_directory, not EnterWorktree" ;;
-  *) FAIL=$((FAIL+1)); echo "FAIL refusal names the worktree command, the stash carry-over, change_directory, not EnterWorktree"; echo "     out=$msg" ;; esac
+case $msg in *'worktree add'*'diff HEAD --'*'git apply'*change_directory*'not EnterWorktree'*) PASS=$((PASS+1)); echo "PASS refusal names the worktree command, the patch carry-over, change_directory, not EnterWorktree" ;;
+  *) FAIL=$((FAIL+1)); echo "FAIL refusal names the worktree command, the patch carry-over, change_directory, not EnterWorktree"; echo "     out=$msg" ;; esac
 run allow "B edits in a worktree of the same repo" "$(ed B Edit "$WT" "$WT/a.txt")"
 run deny  "A is now refused in B's worktree" "$(ed A Edit "$WT" "$WT/a.txt")"
 run allow "B edits a file outside any repo" "$(ed B Write "$N" "$N/x.txt")"
@@ -87,6 +87,9 @@ EOF")"
 run deny  "B reassigns the variable; the last assignment wins" "$(sh_ B "$N" "D=$N; D='$R'; cd \$D && git commit -m x")"
 run deny  "B cds, newline, commits" "$(sh_ B / "cd '$R'
 git commit -m x")"
+run deny  "B commits, then cds elsewhere" "$(sh_ B "$R" "git commit -m x && cd $N")"
+run allow "B commits in its worktree, then cds into the repo" "$(sh_ B "$WT" "git commit -m x && cd '$R'")"
+run deny  "B cds twice before committing; the last cd counts" "$(sh_ B "$N" "cd $N; cd '$R' && git commit -m x")"
 run deny  "B cds || exit, then commits" "$(sh_ B / "cd '$R' || exit 1; git commit -m x")"
 run deny  "B commits with options first" "$(sh_ B "$R" 'git -c core.editor=true commit -m x')"
 run deny  "B commits in a multi-line command" "$(sh_ B "$R" 'echo hi
