@@ -27,10 +27,11 @@
 #   interview.sh flag <session> "<what the user corrected>"
 #       Logs a "user correction" signal for that session, so the next run interviews it.
 #   interview.sh digest-input
-#       Prints the log entries and interview files that no digest has covered yet, and remembers
-#       that point for digest-done.
+#       Prints the "## Open" list of the latest digest in $STATE/digests, then the log entries and
+#       interview files that no digest has covered yet, and remembers that point for digest-done.
 #   interview.sh digest-done
-#       Marks everything the last digest-input printed as covered.
+#       Marks everything the last digest-input printed as covered. Refuses, keeping it pending, until
+#       a digest $STATE/digests/YYYY-MM-DD.md is written or rewritten; warns if it has no "## Open" list.
 #
 # Every session is interviewed once: $STATE/done records it as interviewed or no-transcript (a cloud
 # or Codex session, or one whose transcript is gone), or as failed, which is retried once in a
@@ -292,16 +293,37 @@ cmd_flag() {
   fi
 }
 
+# The latest digest: the last $STATE/digests/YYYY-MM-DD.md by name.
+latest_digest() { ls "$STATE"/digests/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md 2>/dev/null | tail -n 1; }
+# Its name and checksum, so a digest rewritten under the same name counts as new.
+digest_mark() { [ -n "$1" ] && printf '%s %s\n' "$1" "$(cksum < "$1")"; }
+OPEN_HEADING='^## Open[[:space:]]*$'   # [[:space:]] covers a CRLF digest's \r
+
 cmd_digest_input() {
-  local from n f
+  local from n f last
   from=$(cat "$STATE/digest-cursor" 2>/dev/null); case $from in ''|*[!0-9]*) from=0 ;; esac
   n=$(lines)
   [ "$n" -lt "$from" ] && from=0   # the log was replaced
   printf '%s\n' "$n" > "$STATE/digest-pending"
   touch "$STATE/digested"
   : > "$STATE/digest-pending-files"
-  echo "# Log entries $((from + 1))-$n of $LOG"
-  [ -f "$LOG" ] && tail -n +$((from + 1)) "$LOG" | head -n $((n - from))
+  last=$(latest_digest)
+  digest_mark "$last" > "$STATE/digest-pending-last"
+  if [ -z "$last" ]; then
+    echo "# Open items: none, no digest yet"
+  elif grep -q "$OPEN_HEADING" "$last"; then
+    echo "# Open items from $last"
+    awk '{ sub(/\r$/, "") } /^## Open[ \t]*$/ { on = 1; next } on && /^##? / { exit } on' "$last"
+  else
+    echo "# Open items: $last has no \"## Open\" list"
+  fi
+  echo
+  if [ "$n" -gt "$from" ]; then
+    echo "# Log entries $((from + 1))-$n of $LOG"
+    tail -n +$((from + 1)) "$LOG" | head -n $((n - from))
+  else
+    echo "# Log entries: none new in $LOG"
+  fi
   echo
   echo "# Interviews not yet digested"
   for f in "$STATE"/interviews/*/*.md; do
@@ -313,10 +335,20 @@ cmd_digest_input() {
 }
 
 cmd_digest_done() {
+  local last
   [ -f "$STATE/digest-pending" ] || die "run digest-input first"
+  last=$(latest_digest)
+  [ -n "$last" ] || die "no digest in $STATE/digests: write $STATE/digests/YYYY-MM-DD.md first"
+  if [ ! -f "$STATE/digest-pending-last" ]; then
+    echo "warning: no record of which digest digest-input saw; cannot tell whether $last is new" >&2
+  elif [ "$(digest_mark "$last")" = "$(cat "$STATE/digest-pending-last")" ]; then
+    die "the latest digest, $last, is unchanged since digest-input: write today's $STATE/digests/YYYY-MM-DD.md (if you wrote it before re-running digest-input, or a file is misdated, fix that and edit the digest), then retry"
+  fi
+  grep -q "$OPEN_HEADING" "$last" \
+    || echo "warning: $last has no \"## Open\" list; the next run reads it to carry open items forward" >&2
   mv -f "$STATE/digest-pending" "$STATE/digest-cursor"
   cat "$STATE/digest-pending-files" >> "$STATE/digested" 2>/dev/null
-  rm -f "$STATE/digest-pending-files"
+  rm -f "$STATE/digest-pending-files" "$STATE/digest-pending-last"
   echo "digest recorded up to log line $(cat "$STATE/digest-cursor")"
 }
 
