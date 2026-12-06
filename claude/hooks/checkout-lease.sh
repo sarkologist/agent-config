@@ -68,30 +68,36 @@ case $TOOL in
     target=$(toplevel "$(dirname "$p")") ;;
   Bash|shell|local_shell|exec_command)
     # Only a git add/commit counts. Its directory: the first `git -C DIR`, else the first
-    # `cd DIR &&` or `cd DIR;` that starts a command, else the hook's cwd. Quotes around DIR are
-    # stripped; $HOME and a variable assigned earlier in the command (`W=DIR; cd $W`) are expanded.
-    # A DIR still holding `$` is unknown, and the command is let through rather than guessed at.
+    # `cd DIR` that starts a command (followed by &&, ||, ; or a newline), else the hook's cwd.
+    # A cd inside quotes or after a heredoc's `<<` is ignored. Quotes around DIR are stripped;
+    # $HOME and the last `VAR=DIR` assigned in the command (`W=DIR; cd $W`) are expanded; a DIR
+    # that still holds `$` falls back to the hook's cwd, as before.
     re_git='(^|[^A-Za-z0-9_])git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+(add|commit)($|[[:space:]])'
     re_c="git[[:space:]]+-C[[:space:]]+(\"[^\"]+\"|'[^']+'|[^[:space:]]+)"
     nl=$'\n'
-    re_cd="(^|[;&|$nl])[[:space:]]*cd[[:space:]]+(\"[^\"]+\"|'[^']+'|[^[:space:];&|]+)[[:space:]]*(&&|;)"
+    re_cd="(^|[;&|$nl])[[:space:]]*cd[[:space:]]+(\"[^\"]+\"|'[^']+'|[^[:space:];&|]+)[[:space:]]*(&&|\|\||;|$nl|$)"
     flat=$(printf '%s' "$CMD" | sed -E "s/\"[^\"]*\"/Q/g; s/'[^']*'/Q/g")   # quoted text -> Q
     [[ $flat =~ $re_git ]] || exit 0
-    d=${HCWD:-$PWD}
+    cwd=${HCWD:-$PWD} d=$cwd
+    pre=${CMD%%<<*}   # heredoc bodies are data
     if [[ $CMD =~ $re_c ]]; then d=${BASH_REMATCH[1]}
-    elif [[ $CMD =~ $re_cd ]]; then d=${BASH_REMATCH[2]}
+    elif [[ $pre =~ $re_cd ]]; then
+      m=${BASH_REMATCH[0]} c=${BASH_REMATCH[2]}
+      before=${pre%%"$m"*} sq=${before//[^\']/} dq=${before//[^\"]/}
+      # an odd number of quotes before it: the cd is inside quoted text
+      [ $(( ${#sq} % 2 )) = 0 ] && [ $(( ${#dq} % 2 )) = 0 ] && d=$c
     fi
     d=${d#[\"\']}; d=${d%[\"\']}
     re_var='^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(.*)$'
     if [[ $d =~ $re_var ]]; then
       v=${BASH_REMATCH[1]} rest=${BASH_REMATCH[2]} val=
-      re_asg="(^|[;&|[:space:]])$v=(\"[^\"\$]*\"|'[^']*'|[^[:space:];&|\$\"']+)"
+      re_asg=".*(^|[;&|[:space:]])$v=(\"[^\"\$]*\"|'[^']*'|[^[:space:];&|\$\"']+)"   # .* : the last one
       if [ "$v" = HOME ]; then val=$HOME
-      elif [[ $CMD =~ $re_asg ]]; then val=${BASH_REMATCH[2]}; val=${val#[\"\']}; val=${val%[\"\']}
+      elif [[ $pre =~ $re_asg ]]; then val=${BASH_REMATCH[2]}; val=${val#[\"\']}; val=${val%[\"\']}
       fi
       [ -n "$val" ] && d=$val$rest
     fi
-    case $d in *'$'*) exit 0 ;; esac
+    case $d in *'$'*) d=$cwd ;; esac
     target=$(toplevel "$(abs "$d")") ;;
   *) exit 0 ;;
 esac
@@ -112,7 +118,7 @@ for f in "$dir"/*; do
   if [ "$age" -lt "$TTL" ]; then
     mins=$((age / 60))
     repo=$(basename "$target")
-    jq -nc --arg r "checkout-lease: session $other changed $target $mins min ago and may still be working there. Move your work to a git worktree under ~/worktrees/$repo/ (git -C \"$target\" worktree add \"\$HOME/worktrees/$repo/<branch>\" -b <branch>) and continue there, using absolute paths into it. If you already have uncommitted edits here in files only you changed, carry them over: git -C \"$target\" stash push -- <those paths>, then git -C <worktree> stash pop (not a discard here after landing, which git-policy refuses). In the Claude desktop app, also call change_directory with that folder so the app shows where you are working (not EnterWorktree: the app ignores it, and it blocks git in the main checkout). If that session has finished, ask the user to clear its record ($f)." \
+    jq -nc --arg r "checkout-lease: session $other changed $target $mins min ago and may still be working there. Move your work to a git worktree under ~/worktrees/$repo/ (git -C \"$target\" worktree add \"\$HOME/worktrees/$repo/<branch>\" -b <branch>) and continue there, using absolute paths into it. If you already have uncommitted edits here in files only you changed, carry them over: git -C \"$target\" stash push -u -m <unique name> -- <those paths>, then in the worktree pop that entry by its index from git stash list (stashes are shared between worktrees, so the top one may not be yours). Do not discard them here afterwards; git-policy refuses that. In the Claude desktop app, also call change_directory with that folder so the app shows where you are working (not EnterWorktree: the app ignores it, and it blocks git in the main checkout). If that session has finished, ask the user to clear its record ($f)." \
       '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
     # log the refusal after printing it, for at most 3 seconds
     f_log=$(dirname "${BASH_SOURCE[0]}")/agent-feedback.sh

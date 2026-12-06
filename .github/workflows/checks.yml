@@ -39,9 +39,12 @@ jobs:
           persist-credentials: false
       - name: no /Users/<name>/ or /home/<name>/ paths in tracked files
         run: |
-          if git grep -nE '/(Users|home)/[a-z][a-z0-9_.-]*/'; then
-            echo "tracked files name a home directory; use ~ or \$HOME instead"; exit 1
-          fi
+          rc=0; git grep -nE '/(Users|home)/[A-Za-z][A-Za-z0-9_.-]*([/"'\'' ]|$)' || rc=$?
+          case $rc in
+            0) echo "tracked files name a home directory; use ~ or \$HOME instead"; exit 1 ;;
+            1) ;;
+            *) echo "git grep failed ($rc)"; exit 1 ;;
+          esac
 
   shared-blocks:
     runs-on: ubuntu-latest

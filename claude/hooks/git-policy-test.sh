@@ -103,8 +103,8 @@ run_case deny 1 Bash "$WT" "$(sh_ 'git push -u origin +main')"
 run_case deny 1 Bash "$WT" "$(sh_ 'git push --all origin')"
 run_case deny 1 Bash "$WT" "$(sh_ "git push origin 'refs/heads/topic/*:refs/heads/topic/*'")"
 msg=$(jq -nc --arg c "$WT" '{session_id:"test",hook_event_name:"PreToolUse",tool_name:"Bash",cwd:$c,tool_input:{command:"git push origin topic/*"}}' | "$SH" "$HOOK")
-case $msg in *"wildcard refspec 'topic/*'"*"may include its default branch"*) PASS=$((PASS+1)); echo "PASS wildcard refusal says it may include the default branch" ;;
-  *) FAIL=$((FAIL+1)); echo "FAIL wildcard refusal says it may include the default branch"; echo "     out=$msg" ;; esac
+case $msg in *"wildcard refspec 'topic/*'"*"are not checked against its default branch"*) PASS=$((PASS+1)); echo "PASS wildcard refusal says wildcards are not checked" ;;
+  *) FAIL=$((FAIL+1)); echo "FAIL wildcard refusal says wildcards are not checked"; echo "     out=$msg" ;; esac
 run_case deny 1 Bash "$O" "$(sh_ 'git commit -m x')"
 run_case deny 1 Bash "$O" "$(sh_ 'git push origin master')"
 run_case deny 1 Bash "$R" "$(jq -nc '{command:["bash","-lc","git commit -m x"]}')"

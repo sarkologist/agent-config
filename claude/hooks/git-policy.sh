@@ -728,7 +728,7 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
   is_allowlisted "$RI_CDIR" || return
   [ $all = 1 ] && deny 1 "git push --all/--mirror in allowlisted repo $RI_TOP would include its default branch ($RI_DEFS)"
   case $hit in
-    *'*'*) deny 1 "git push with wildcard refspec '$hit' in allowlisted repo $RI_TOP may include its default branch ($RI_DEFS); name the branches to push instead" ;;
+    *'*'*) deny 1 "git push with wildcard refspec '$hit' in allowlisted repo $RI_TOP: wildcards are not checked against its default branch ($RI_DEFS); name the branches to push instead" ;;
     ?*) deny 1 "git push targets '$hit', the default branch of allowlisted repo $RI_TOP; push a feature branch instead" ;;
   esac
   [ "$AL_PUSHOK" = 1 ] && return
