@@ -280,7 +280,7 @@ cmd_flag() {
 latest_digest() { ls "$STATE"/digests/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md 2>/dev/null | tail -n 1; }
 # Its name and checksum, so a digest rewritten under the same name counts as new.
 digest_mark() { [ -n "$1" ] && printf '%s %s\n' "$1" "$(cksum < "$1")"; }
-OPEN_HEADING='^## Open[[:space:]]*$'
+OPEN_HEADING='^## Open[[:space:]]*$'   # [[:space:]] covers a CRLF digest's \r
 
 cmd_digest_input() {
   local from n f last
@@ -296,7 +296,7 @@ cmd_digest_input() {
     echo "# Open items: none, no digest yet"
   elif grep -q "$OPEN_HEADING" "$last"; then
     echo "# Open items from $last"
-    awk '/^## Open[ \t]*$/ { on = 1; next } on && /^##? / { exit } on' "$last"
+    awk '{ sub(/\r$/, "") } /^## Open[ \t]*$/ { on = 1; next } on && /^##? / { exit } on' "$last"
   else
     echo "# Open items: $last has no \"## Open\" list"
   fi
@@ -325,7 +325,7 @@ cmd_digest_done() {
   if [ ! -f "$STATE/digest-pending-last" ]; then
     echo "warning: no record of which digest digest-input saw; cannot tell whether $last is new" >&2
   elif [ "$(digest_mark "$last")" = "$(cat "$STATE/digest-pending-last")" ]; then
-    die "no new digest since digest-input: write $STATE/digests/YYYY-MM-DD.md first"
+    die "the latest digest, $last, is unchanged since digest-input: write today's $STATE/digests/YYYY-MM-DD.md (if you wrote it before re-running digest-input, or a file is misdated, fix that and edit the digest), then retry"
   fi
   grep -q "$OPEN_HEADING" "$last" \
     || echo "warning: $last has no \"## Open\" list; the next run reads it to carry open items forward" >&2
