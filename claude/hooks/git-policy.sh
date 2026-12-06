@@ -276,23 +276,26 @@ command -v git >/dev/null 2>&1 || GIT_MISSING=1
 
 # Tokenizer (awk, linear time). Splits into segments on ; && || | & newline ( ) { } $( ` ,
 # honours '...' "..." \ quoting, skips comments and heredoc bodies, and prints bash
-# assignments: T[i]=token, SS[s]/SE[s]=token range of segment s. Operator tokens start
-# with \035 (">", ">>", "&>", ">|", ">&", "<", "<<", "<<<", "<&", "<>"); "\035(" and
+# assignments: T[i]=token, SS[s]/SE[s]=token range of segment s, HB[i]=body of the heredoc
+# whose delimiter is token i. Operator tokens start with \035 (">", ">>", "&>", ">|", ">&", "<", "<<", "<<<", "<&", "<>"); "\035(" and
 # "\035)" are one-token segments marking subshell entry/exit; \034 marks unknown text.
 AWK_TOK='
 function q(x) { gsub(SQ, SQ "\\" SQ SQ, x); return SQ x SQ }
-function addtok(t) { segn[D]++; segt[D, segn[D]] = t }
+function addtok(t) { segn[D]++; segt[D, segn[D]] = t; segh[D, segn[D]] = 0 }
 function ftok() {
   if (has[D]) {
-    if (hdw[D]) { nhd++; HD[nhd] = tok[D]; HDS[nhd] = hds[D]; hdw[D] = 0 }
     addtok(tok[D])
+    if (hdw[D]) { nhd++; HD[nhd] = tok[D]; HDS[nhd] = hds[D]; hdw[D] = 0; segh[D, segn[D]] = nhd }
   }
   tok[D] = ""; has[D] = 0
 }
 function fseg(   k) {
   if (segn[D] == 0) return
   printf "SS[%d]=%d;SE[%d]=%d\n", ns, nt, ns, nt + segn[D]
-  for (k = 1; k <= segn[D]; k++) { printf "T[%d]=%s\n", nt, q(segt[D, k]); nt++ }
+  for (k = 1; k <= segn[D]; k++) {
+    if (segh[D, k]) HDT[segh[D, k]] = nt
+    printf "T[%d]=%s\n", nt, q(segt[D, k]); nt++
+  }
   ns++; segn[D] = 0
 }
 function mark(m) { printf "SS[%d]=%d;SE[%d]=%d\nT[%d]=%s\n", ns, nt, ns, nt + 1, nt, q(OP m); nt++; ns++ }
@@ -304,14 +307,17 @@ function subst(term) {
   mark(")")
   tok[D] = tok[D] UNK; has[D] = 1
 }
-function skiphd(   i, j, line) {
+function skiphd(   i, j, line, body) {
   for (i = hdi + 1; i <= nhd; i++) {
+    body = ""
     while (P <= n) {
       j = P; while (j <= n && C[j] != "\n") j++
       line = substr(s, P, j - P); P = j + 1
       if (HDS[i]) sub(/^\t+/, "", line)
       if (line == HD[i]) break
+      body = body line "\n"
     }
+    if (i in HDT) printf "HB[%d]=%s\n", HDT[i], q(body)
   }
   hdi = nhd
 }
@@ -939,7 +945,7 @@ do_git() {  # do_git LEVEL ARGS-after-git...
 }
 
 process_segs() {  # process_segs FIRST END LEVEL
-  local si=$1 se=$2 lvl=$3 k b t op nx i nw cmd j hasc
+  local si=$1 se=$2 lvl=$3 k b t op nx i nw cmd j hasc hass in
   local -a w W args
   while [ $si -lt $se ]; do
     k=${SS[si]} b=${SE[si]}
@@ -951,7 +957,7 @@ process_segs() {  # process_segs FIRST END LEVEL
         "$OPC)") if [ $DSN -gt 0 ]; then DSN=$((DSN-1)); CURDIR=${DST[DSN]}; fi; continue ;;
       esac
     fi
-    w=(); W=()
+    w=(); W=(); in=
     while [ $k -lt $b ]; do
       t=${T[k]}; k=$((k+1))
       case $t in
@@ -962,16 +968,20 @@ process_segs() {  # process_segs FIRST END LEVEL
           case $op in
             '>'|'>>'|'>|'|'&>'|'&>>'|'<>') W[${#W[@]}]=$nx ;;
             '>&') case $nx in -|*[!0-9]*) [ "$nx" != - ] && W[${#W[@]}]=$nx ;; esac ;;
+            '<<') in=${HB[k-1]} ;;
+            '<<<') in=$nx ;;
+            '<'|'<&'|'<>') in= ;;
           esac ;;
         *) w[${#w[@]}]=$t ;;
       esac
     done
     check_paths "redirection" "$CURDIR" "${W[@]}"
-    # strip wrappers and assignments
+    # strip reserved words, wrappers and assignments
     i=0; nw=${#w[@]}
     while [ $i -lt $nw ]; do
       t=${w[i]}
       if [[ $t =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then i=$((i+1)); continue; fi
+      case $t in if|then|elif|else|do|while|until|'!'|coproc) i=$((i+1)); continue ;; esac
       case ${t##*/} in
         env|command|builtin|exec|nohup|time|sudo)
           cmd=${t##*/}; i=$((i+1))
@@ -1001,17 +1011,23 @@ process_segs() {  # process_segs FIRST END LEVEL
       git) do_git "$lvl" "${args[@]}" ;;
       gh) do_gh "${args[@]}" ;;
       bash|sh|zsh)
-        j=0 hasc=0
+        j=0 hasc=0 hass=0
         while [ $j -lt ${#args[@]} ]; do
           case ${args[j]} in
-            -o|+o) j=$((j+2)) ;;
+            -o|+o|-O|+O) j=$((j+2)) ;;
             --*) j=$((j+1)) ;;
             -*c*) hasc=1; j=$((j+1)) ;;
+            -*s*) hass=1; j=$((j+1)) ;;
             -*|+*) j=$((j+1)) ;;
             *) break ;;
           esac
         done
-        [ $hasc = 1 ] && [ $j -lt ${#args[@]} ] && recurse "${args[j]}" "$lvl" ;;
+        if [ $hasc = 1 ]; then
+          [ $j -lt ${#args[@]} ] && recurse "${args[j]}" "$lvl"
+        elif [ $hass = 1 ] || [ $j -ge ${#args[@]} ]; then
+          # no script argument: the shell runs its stdin, which a heredoc or here-string shows
+          [ -n "$in" ] && recurse "$in" "$lvl"
+        fi ;;
       eval) recurse "${args[*]}" "$lvl" ;;
       tee|mv|rm|rmdir|ln) nonopt "" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
       touch) nonopt "-t -d -r -A" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
