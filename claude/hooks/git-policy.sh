@@ -433,7 +433,7 @@ BEGIN {
   SQ = "\047"; OP = "\035"; UNK = "\034"
   split(" |\t|\n|\"|\\|$|`|(|)|{|}|<|>|&|;|#|" SQ, tmp, "|")
   for (k in tmp) SPC[tmp[k]] = 1
-  SPC["|"] = 1
+  SPC["|"] = 1; SPC["\n"] = 1   # BSD awk split(..., "|") also splits on newline, dropping "\n"
   s = ENVIRON["GP_CMD"]; nt = ENVIRON["GP_TB"] + 0; ns = ENVIRON["GP_SB"] + 0
   n = split(s, C, "")
   P = 1; D = 0; nhd = 0; hdi = 0

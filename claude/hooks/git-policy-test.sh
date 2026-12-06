@@ -455,6 +455,25 @@ run_case deny 3 Bash "$F" "$(sh_ 'git add .')"
 HOOK=$HOOK0
 check "without agent-feedback.sh the hook still denies and logs nothing" [ "$(nlog)" = $((n0 + 1)) ]
 
+echo "== multi-line commands"
+# a newline ends a word: BSD awk's split(..., "|") also splits on newline, which once kept "\n" out of SPC
+printf '# test allowlist\n%s\n\n%s\n' "$T/repo" "$T/other" > "$GIT_POLICY_REPOS"
+run_case deny 1 Bash "$WT" "$(sh_ 'echo hi
+git push origin main')"
+run_case deny 1 Bash "$R" "$(sh_ 'echo hi
+git commit -m x')"
+run_case deny 3 Bash "$WT" "$(sh_ 'echo hi
+git add -A')"
+run_case deny 1 Bash "$WT" "$(sh_ 'true
+gh pr merge 12')"
+run_case allow "" Bash "$WT" "$(sh_ 'cat <<EOF
+a|gh pr merge 12
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'cat <<EOF
+x;git push origin main
+EOF
+echo done')"
+
 echo "== robustness"
 raw_case "empty stdin" ''
 raw_case "non-JSON stdin" 'not json {'
