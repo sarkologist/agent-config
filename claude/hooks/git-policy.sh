@@ -277,8 +277,10 @@ command -v git >/dev/null 2>&1 || GIT_MISSING=1
 # Tokenizer (awk, linear time). Splits into segments on ; && || | & newline ( ) { } $( ` ,
 # honours '...' "..." \ quoting, skips comments and heredoc bodies, and prints bash
 # assignments: T[i]=token, SS[s]/SE[s]=token range of segment s, HB[i]=body of the heredoc
-# whose delimiter is token i. Operator tokens start with \035 (">", ">>", "&>", ">|", ">&", "<", "<<", "<<<", "<&", "<>"); "\035(" and
-# "\035)" are one-token segments marking subshell entry/exit; \034 marks unknown text.
+# whose delimiter is token i. Operator tokens start with \035 (">", ">>", "&>", ">|", ">&",
+# "<", "<<", "<<<", "<&", "<>"; an input operator on an fd other than 0 is prefixed with "n",
+# as "n<<", since it does not feed stdin); "\035(" and "\035)" are one-token segments
+# marking subshell entry/exit; \034 marks unknown text.
 AWK_TOK='
 function q(x) { gsub(SQ, SQ "\\" SQ SQ, x); return SQ x SQ }
 function addtok(t) { segn[D]++; segt[D, segn[D]] = t; segh[D, segn[D]] = 0 }
@@ -365,8 +367,10 @@ function dq(   c, nx, j) {
     tok[D] = tok[D] substr(s, P, j - P); P = j
   }
 }
-function redir(c,   op) {
-  if (has[D] && tok[D] ~ /^[0-9]+$/) { tok[D] = ""; has[D] = 0 } else ftok()
+function redir(c,   op, fd) {
+  fd = ""
+  if (has[D] && tok[D] ~ /^[0-9]+$/) { fd = tok[D]; tok[D] = ""; has[D] = 0 } else ftok()
+  if (c == "<" && fd != "" && fd + 0 != 0 && C[P + 1] != ">") fd = "n"; else fd = ""
   if (C[P + 1] == "(") { P += 2; subst(")"); return }
   P++
   if (c == ">") {
@@ -376,13 +380,13 @@ function redir(c,   op) {
   }
   if (C[P] == "<") {
     P++
-    if (C[P] == "<") { P++; addtok(OP "<<<"); return }
+    if (C[P] == "<") { P++; addtok(OP fd "<<<"); return }
     hds[D] = 0; if (C[P] == "-") { P++; hds[D] = 1 }
-    addtok(OP "<<"); hdw[D] = 1; return
+    addtok(OP fd "<<"); hdw[D] = 1; return
   }
-  if (C[P] == "&") { P++; addtok(OP "<&"); return }
+  if (C[P] == "&") { P++; addtok(OP fd "<&"); return }
   if (C[P] == ">") { P++; addtok(OP "<>"); return }
-  addtok(OP "<")
+  addtok(OP fd "<")
 }
 function scan(term,   c, nx, j, depth) {
   depth = 0
@@ -970,7 +974,7 @@ process_segs() {  # process_segs FIRST END LEVEL
             '>&') case $nx in -|*[!0-9]*) [ "$nx" != - ] && W[${#W[@]}]=$nx ;; esac ;;
             '<<') in=${HB[k-1]} ;;
             '<<<') in=$nx ;;
-            '<'|'<&'|'<>') in= ;;
+            '<'|'<&') in= ;;
           esac ;;
         *) w[${#w[@]}]=$t ;;
       esac
@@ -996,7 +1000,11 @@ process_segs() {  # process_segs FIRST END LEVEL
         *) break ;;
       esac
     done
-    [ $i -lt $nw ] || continue
+    if [ $i -ge $nw ]; then
+      # only redirections, as after `{ …; }` or `( … )`: the group may run a shell on this stdin
+      [ -n "$in" ] && recurse "$in" "$lvl"
+      continue
+    fi
     cmd=${w[i]##*/}
     args=("${w[@]:i+1}")
     case $cmd in
@@ -1010,24 +1018,27 @@ process_segs() {  # process_segs FIRST END LEVEL
         esac ;;
       git) do_git "$lvl" "${args[@]}" ;;
       gh) do_gh "${args[@]}" ;;
-      bash|sh|zsh)
+      bash|sh|zsh|dash|ksh|mksh)
         j=0 hasc=0 hass=0
         while [ $j -lt ${#args[@]} ]; do
           case ${args[j]} in
-            -o|+o|-O|+O) j=$((j+2)) ;;
-            --*) j=$((j+1)) ;;
-            -*c*) hasc=1; j=$((j+1)) ;;
-            -*s*) hass=1; j=$((j+1)) ;;
-            -*|+*) j=$((j+1)) ;;
+            --rcfile|--init-file) j=$((j+2)) ;;
+            --*|-|+) j=$((j+1)) ;;
+            [-+]?*)
+              case ${args[j]} in [-+]*c*) hasc=1 ;; esac
+              case ${args[j]} in [-+]*s*) hass=1 ;; esac
+              case ${args[j]} in *[oO]) j=$((j+2)) ;; *) j=$((j+1)) ;; esac ;;  # -o/-O take an argument
             *) break ;;
           esac
         done
         if [ $hasc = 1 ]; then
           [ $j -lt ${#args[@]} ] && recurse "${args[j]}" "$lvl"
-        elif [ $hass = 1 ] || [ $j -ge ${#args[@]} ]; then
+        elif [ $hass = 1 ] || [ $j -ge ${#args[@]} ] || [[ ${args[j]} == /dev/stdin || ${args[j]} == /dev/fd/0 ]]; then
           # no script argument: the shell runs its stdin, which a heredoc or here-string shows
           [ -n "$in" ] && recurse "$in" "$lvl"
         fi ;;
+      source|.) [[ ${args[0]} == /dev/stdin || ${args[0]} == /dev/fd/0 ]] && [ -n "$in" ] && recurse "$in" "$lvl" ;;
+      done|fi|esac) [ -n "$in" ] && recurse "$in" "$lvl" ;;  # a loop or branch may run a shell on this stdin
       eval) recurse "${args[*]}" "$lvl" ;;
       tee|mv|rm|rmdir|ln) nonopt "" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
       touch) nonopt "-t -d -r -A" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;

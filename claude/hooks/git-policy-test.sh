@@ -545,6 +545,53 @@ run_case deny 3 Bash "$WT" "$(sh_ "sh <<< 'cd x; git add -A'")"
 run_case deny 1 Bash / "$(sh_ "bash <<EOF
 cd $R && git commit -m x
 EOF")"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash <<EOF 3</dev/null
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash <<EOF 2<&1
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ "bash <<< 'git add -A' 3</dev/null")"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash < /dev/null <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -eO extglob <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'sh -euo pipefail <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ "bash -eo pipefail -c 'git add -A'")"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash --rcfile /dev/null <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash /dev/stdin <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'source /dev/fd/0 <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'dash <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ '{ bash; } <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ '(bash) <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'for x in a; do bash; done <<EOF
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash <<EOF < /dev/null
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash 3<<EOF
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'source ./env.sh <<EOF
+git add -A
+EOF')"
 run_case allow "" Bash "$WT" "$(sh_ 'bash <<EOF
 git status
 EOF')"
