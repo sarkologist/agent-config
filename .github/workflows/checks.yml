@@ -29,6 +29,20 @@ jobs:
       - name: agent-feedback interview tests
         run: bash feedback/interview-test.sh
 
+  no-home-paths:
+    # This repository is public: no tracked file may name a real home directory.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: no /Users/<name>/ or /home/<name>/ paths in tracked files
+        run: |
+          if git grep -nE '/(Users|home)/[a-z][a-z0-9_.-]*/'; then
+            echo "tracked files name a home directory; use ~ or \$HOME instead"; exit 1
+          fi
+
   shared-blocks:
     runs-on: ubuntu-latest
     timeout-minutes: 10
