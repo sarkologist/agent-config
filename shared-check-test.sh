@@ -16,7 +16,7 @@ case \$2 in
   repos/o/f) exit 1 ;;
   repos/o/*/rules/branches/main)
     case \$2 in
-      repos/o/ok/*|repos/o/pronly/*) echo ci ;;
+      repos/o/ok/*|repos/o/pronly/*|repos/o/near/*) echo ci ;;
       repos/o/stale/*) echo old ;;
       repos/o/ext/*) echo ext-ci ;;
       repos/o/priv/*) echo '{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature."}'; exit 1 ;;
@@ -28,6 +28,7 @@ case \$2 in
   repos/o/*/pulls*) : ;;
   repos/o/runsfail/commits/*) exit 1 ;;
   repos/o/idle/commits/*|repos/o/pronly/commits/main/*) : ;;
+  repos/o/near/commits/*/check-runs*) echo ci-extra ;;
   repos/o/*/commits/*/check-runs*) echo ci; echo new ;;
   repos/o/ext/commits/main/status) echo ext-ci ;;
   repos/o/*/commits/*/status) : ;;
@@ -58,6 +59,11 @@ repo runsfail https://github.com/o/runsfail.git
 repo sshy ssh://git@ssh.github.com:443/o/sshy.git
 repo slash https://github.com/o/slash/
 repo "with space" https://github.com/o/spaced.git
+repo near https://github.com/o/near.git
+repo localref https://github.com/o/localref.git   # read at a local branch with a slash: origin
+git -C "$T/localref" add AGENTS.md .github && git -C "$T/localref" -c user.name=t -c user.email=t@t commit -qm init
+git -C "$T/localref" branch feature/x
+sed -i.bak "s|^$T/localref	-	|$T/localref	feature/x	|" "$T/targets" && rm -f "$T/targets.bak"
 mkdir "$T/ok/sub"; cp "$T/ok/AGENTS.md" "$T/ok/sub/"; printf '%s\t-\tgit-basics\n' "$T/ok/sub" >> "$T/targets"
 repo viaref https://github.com/x/other.git
 git -C "$T/viaref" remote add up https://github.com/o/none.git
@@ -75,7 +81,7 @@ check "warnings leave the exit code alone" [ $rc = 0 ]
 check "required checks that ran: no warning" sh -c "! printf '%s\n' \"\$1\" | grep -q 'o/ok:'" _ "$out"
 check "CI with no required checks: NOCHECKS" has "NOCHECKS o/none: has CI, but its main requires no checks"
 check "a required check that did not run: STALE" has "STALE    o/stale: main requires the check 'old'"
-check "a private repository on the free plan: NOCHECKS, saying why" has "NOCHECKS o/priv: has CI, but its main requires no checks (a private repository needs a paid plan"
+check "a private repository on the free plan: SKIPPED as exempt" has "SKIPPED  o/priv: private, and GitHub requires checks there only on a paid plan (exempt)"
 check "gh failing: SKIPPED" has "SKIPPED  o/f:"
 check "no workflows: gh not asked" sh -c "! grep -q 'noci' '$T/gh-calls'"
 check "one repository listed twice is checked once" [ "$(grep -cx 'repos/o/ok' "$T/gh-calls")" = 1 ]
@@ -91,6 +97,8 @@ check "ssh:// is read right" has "NOCHECKS o/sshy:"
 check "a trailing slash is read right" has "NOCHECKS o/slash:"
 check "a folder with a space is read right" has "NOCHECKS o/spaced:"
 check "a host other than github.com is not asked, even with github.com in its path" sh -c "! grep -q 'elsewhere' '$T/gh-calls'"
+check "a check whose name only contains the required one does not count" has "STALE    o/near: main requires the check 'ci'"
+check "a ref whose first part is not a remote reads origin" grep -qx 'repos/o/localref' "$T/gh-calls"
 out=$(PATH="$T/bin:$PATH" "$HERE/shared-check.sh" /dev/null 2>&1); rc=$?
 check "an empty targets file still fails" sh -c "[ $rc = 1 ] && printf '%s\n' \"\$1\" | grep -q '^NOTHING'" _ "$out"
 

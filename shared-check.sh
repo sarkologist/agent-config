@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # shared-check.sh [TARGETS]: report every AGENTS.md whose copy of a shared block differs from
 # shared/<block>.md. TARGETS defaults to shared/targets. Read-only; never fetches, so a remote ref
-# is as fresh as the last fetch. Blank lines just inside the markers are ignored (some formatters
+# is as fresh as the last fetch (the CI warnings below do ask GitHub, over the network). Blank lines just inside the markers are ignored (some formatters
 # require them). Exit 1 if anything is missing or differs, or if TARGETS names no block.
 #
 # Also warns, without changing the exit code, about each target repository on GitHub that has CI
 # workflows (at REF) but whose default branch requires no checks, by ruleset or branch protection
 # (NOCHECKS); requires a check that ran neither on its latest commit nor on its latest merged pull
 # request (STALE: it blocks every merge); or shows no check running at all (IDLE). This asks GitHub
-# through gh; where gh cannot answer it says SKIPPED.
+# through gh; where gh cannot answer, or the repository is exempt (private on a free plan), it says
+# SKIPPED.
 #
 # To change a shared rule: edit shared/<block>.md, commit, then paste the block into each target
 # repository under that repository's own workflow (branch and PR where it uses them).
@@ -34,23 +35,28 @@ ci_check() {  # ci_check <repo top> <ref>: the warnings above
       r=${r#ssh://git@ssh.github.com:443/}; r=${r%/}; r=${r%.git} ;;
     *) return 0 ;;   # not on github.com, or behind an ssh host alias
   esac
+  command -v gh >/dev/null 2>&1 || { echo "SKIPPED  $r: has CI, but gh is not installed"; return 0; }
   br=$(gh api "repos/$r" --jq .default_branch 2>/dev/null) \
     || { echo "SKIPPED  $r: has CI, but gh could not reach GitHub to see its required checks"; return 0; }
   # required checks: rulesets, then classic branch protection
   if ! out=$(gh api "repos/$r/rules/branches/$br" \
       --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' 2>&1); then
     case $out in
-      *"Upgrade to GitHub Pro"*) echo "NOCHECKS $r: has CI, but its $br requires no checks (a private repository needs a paid plan for that)" ;;
+      *"Upgrade to GitHub Pro"*) echo "SKIPPED  $r: private, and GitHub requires checks there only on a paid plan (exempt)" ;;
       *) echo "SKIPPED  $r: could not read the rules on $br" ;;
     esac
     return 0
   fi
   req=$out
-  [ -n "$req" ] || req=$(gh api "repos/$r/branches/$br" --jq '.protection.required_status_checks.contexts[]?' 2>/dev/null)
+  if [ -z "$req" ]; then
+    req=$(gh api "repos/$r/branches/$br" --jq '.protection.required_status_checks.contexts[]?' 2>/dev/null) \
+      || { echo "SKIPPED  $r: could not read the branch protection on $br"; return 0; }
+  fi
   # what ran: check runs and commit statuses on the branch tip and on the head of its latest merged
   # pull request (CI that runs only on pull requests, or skips some paths, reports only there)
-  sha=$(gh api "repos/$r/pulls?state=closed&base=$br&sort=updated&direction=desc&per_page=20" \
-    --jq '[.[] | select(.merged_at)][0].head.sha // empty' 2>/dev/null)
+  sha=$(gh api "repos/$r/pulls?state=closed&base=$br&sort=updated&direction=desc&per_page=50" \
+    --jq '[.[] | select(.merged_at)] | max_by(.merged_at) | .head.sha // empty' 2>/dev/null) \
+    || { echo "SKIPPED  $r: could not read the merged pull requests into $br"; return 0; }
   ran= fail=0
   for c in "$br" $sha; do
     out=$(gh api "repos/$r/commits/$c/check-runs?per_page=100" --jq '.check_runs[].name' 2>/dev/null) || fail=1
@@ -59,10 +65,14 @@ ci_check() {  # ci_check <repo top> <ref>: the warnings above
     ran="$ran$NL$out"
   done
   [ $fail = 0 ] || { echo "SKIPPED  $r: could not read which checks ran on $br"; return 0; }
-  printf '%s\n' "$ran" | grep -q . || {
-    echo "IDLE     $r: has workflow files, but no check ran on $br or its latest merged pull request (Actions off?); requiring checks there would block every merge"
-    return 0; }
-  [ -n "$req" ] || { echo "NOCHECKS $r: has CI, but its $br requires no checks, so a failing pull request can merge"; return 0; }
+  if [ -z "$req" ]; then
+    if printf '%s\n' "$ran" | grep -q .; then
+      echo "NOCHECKS $r: has CI, but its $br requires no checks, so a failing pull request can merge"
+    else
+      echo "IDLE     $r: has workflow files, but no check ran on $br or its latest merged pull request (Actions off?); requiring checks there would block every merge"
+    fi
+    return 0
+  fi
   printf '%s\n' "$req" | while IFS= read -r c; do
     printf '%s\n' "$ran" | grep -qxF -- "$c" \
       || echo "STALE    $r: $br requires the check '$c', which ran neither on its latest commit nor on its latest merged pull request; if the job was renamed or removed, every merge is blocked"

@@ -109,9 +109,10 @@ live file: copy it into the repo, review, commit.
 `<!-- shared:NAME -->` and `<!-- /shared:NAME -->`. They are copied, not imported: cloud sessions,
 Cowork and other contributors see only the repository's own file. `shared/targets` lists which
 repository carries which block, read at which ref. `./shared-check.sh` reports any copy that is
-missing or differs. It also warns, through `gh`, when a target repository has CI but its default
-branch requires no checks (`NOCHECKS`), or requires one that no longer runs (`STALE`), as the
-`pr-workflow` block asks. To change a rule, edit the block here first, then paste it into each
+missing or differs. It also asks GitHub, through `gh` and so over the network, about each target
+repository with CI, as the `pr-workflow` block asks: `NOCHECKS` when its default branch requires no
+checks, `STALE` when it requires one that no longer runs, `IDLE` when no check runs at all, and
+`SKIPPED` when gh cannot answer or the repository is exempt. To change a rule, edit the block here first, then paste it into each
 repository under that repository's own workflow.
 
 ## Left out
