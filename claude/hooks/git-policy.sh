@@ -581,9 +581,15 @@ slug_hit() {  # slug_hit OWNER/REPO -> 0 and HIT_TOP if a remote of an allowlist
 # clone whose remote is an allowlisted one). Every remote of an allowlisted checkout counts, forks
 # included: refusing too much errs safe.
 repo_hit() {
-  local t=$1 s
+  local t=$1 s rc
   [ -n "$t" ] || t=$SEG_GHREPO
-  [ -n "$t" ] || t=$GHREPO_EXP
+  if [ -z "$t" ]; then
+    if [ -n "$GHREPO_EXP" ] && [ "$GHREPO_EXP" != "$GHREPO_SURE" ]; then
+      repo_hit "$GHREPO_EXP"; rc=$?
+      [ $rc = 1 ] || return $rc
+    fi
+    t=$GHREPO_SURE
+  fi
   if [ -n "$t" ]; then
     case $t in *"$UNK"*|*'$'*) return 2 ;; esac
     slug "$t" && slug_hit "$SLUG" && { HIT_WHAT=$SLUG; return 0; }
@@ -599,11 +605,18 @@ repo_hit() {
 # api_repo_hit OWNER REPO -> as repo_hit, for gh api's repos/OWNER/REPO, where either may be a
 # placeholder ({owner}, :owner, {repo}, :repo) that gh fills from GH_REPO or the current directory
 api_repo_hit() {
-  local o=$1 r=$2 po=0 pr=0 s c t
+  local o=$1 r=$2 po=0 pr=0 s c t rc
   case $o in '{owner}'|:owner) po=1 ;; esac
   case $r in '{repo}'|:repo) pr=1 ;; esac
   [ $po = 0 ] && [ $pr = 0 ] && { repo_hit "$o/$r"; return; }
-  t=$SEG_GHREPO; [ -n "$t" ] || t=$GHREPO_EXP
+  t=$SEG_GHREPO
+  if [ -z "$t" ]; then
+    if [ -n "$GHREPO_EXP" ] && [ "$GHREPO_EXP" != "$GHREPO_SURE" ]; then
+      SEG_GHREPO=$GHREPO_EXP; api_repo_hit "$o" "$r"; rc=$?; SEG_GHREPO=
+      [ $rc = 1 ] || return $rc
+    fi
+    t=$GHREPO_SURE
+  fi
   if [ -n "$t" ]; then
     case $t in *"$UNK"*|*'$'*) return 2 ;; esac
     slug "$t" || return 1
@@ -1115,7 +1128,10 @@ LIN=$BASE
 DIRS=$BASE
 CURDIR=$BASE
 DSN=0
-SEG_GHREPO= GHREPO_EXP=$GH_REPO   # GH_REPO for this segment / exported (or inherited) for the tool call
+# GH_REPO: SEG_GHREPO is this segment's own; GHREPO_SURE the one inherited from outside the script;
+# GHREPO_EXP the last one set in the script. That may have been in a branch that did not run or in a
+# subshell, so it is checked in addition to GHREPO_SURE (or the current directory), not instead.
+SEG_GHREPO= GHREPO_EXP=$GH_REPO GHREPO_SURE=$GH_REPO
 SKIPB=
 NINH=0   # scripts read so far from text that an outer command put on an fd
 
@@ -1207,13 +1223,13 @@ inplace_paths() {  # inplace_paths sed|perl ARGS... -> rule 4 on the edited file
 }
 
 recurse() {  # recurse STRING LEVEL: run the parser on a nested shell string
-  local s0=$NS sds=$DIRS sl=$LIN sg=$SEG_GHREPO ge=$GHREPO_EXP
+  local s0=$NS sds=$DIRS sl=$LIN sg=$SEG_GHREPO ge=$GHREPO_EXP gs=$GHREPO_SURE
   [ "$2" -ge 4 ] && return
   tokenize "$1" || return
-  [ -n "$sg" ] && GHREPO_EXP=$sg   # GH_REPO=x bash -c '…': for the nested script only
+  [ -n "$sg" ] && GHREPO_EXP=$sg GHREPO_SURE=$sg   # GH_REPO=x bash -c '…': for the nested script only
   process_segs "$s0" "$NS" $(($2 + 1))
   SEG_GHREPO=$sg
-  [ -n "$sg" ] && GHREPO_EXP=$ge
+  [ -n "$sg" ] && GHREPO_EXP=$ge GHREPO_SURE=$gs
   DIRS=$sds LIN=$sl
 }
 
@@ -1460,7 +1476,7 @@ process_segs() {  # process_segs FIRST END LEVEL
     fi
     [ -n "$closed" ] && group_stdin
     if [ $i -ge $nw ]; then
-      # a bare GH_REPO=x counts as exported (export GH_REPO may follow): refusing too much errs safe
+      # a bare GH_REPO=x counts as exported, since export GH_REPO may follow
       [ -n "$SEG_GHREPO" ] && GHREPO_EXP=$SEG_GHREPO
       if [ $ex = 1 ]; then   # exec with only redirections: they last (a cleared fd may be a subshell's, so keep it)
         [ "${IN[0]}" = "${EIN[0]}" ] || run_fd 0 "$lvl"   # a shell reading its script from stdin goes on there

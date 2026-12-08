@@ -215,6 +215,15 @@ GH_REPO=someone/else gh pr view 1
 A
 gh pr merge 12
 B')"
+# a GH_REPO set in the script may not reach gh, so it never hides the repository gh would use without it
+run_case deny 1 Bash "$WT" "$(sh_ 'if false; then export GH_REPO=someone/else; fi; gh pr merge 12')"
+run_case deny 1 Bash "$WT" "$(sh_ "bash -c 'export GH_REPO=someone/else'; gh pr merge 12")"
+run_case deny 1 Bash "$WT" "$(sh_ 'GH_REPO=someone/else; gh pr merge 12')"
+run_case deny 1 Bash "$WT" "$(sh_ '(export GH_REPO=someone/else); gh api -X PUT repos/{owner}/{repo}/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'export GH_REPO=alice/other; gh api -X PUT repos/{owner}/{repo}/pulls/12/merge')"
+run_case allow "" Bash "$F" "$(sh_ 'export GH_REPO=someone/else; gh api -X PUT repos/{owner}/{repo}/pulls/12/merge')"
+GH_REPO=alice/other run_case deny 1 Bash "$F" "$(sh_ 'false && export GH_REPO=someone/else; gh pr merge 12')"
+GH_REPO=someone/else run_case allow "" Bash "$WT" "$(sh_ 'gh pr merge 12')"
 GIT_POLICY_REPOS=/nonexistent run_case allow "" Bash "$F" "$(sh_ 'gh pr merge 12 -R "$R"')"
 run_case deny 1 Bash "$F" "$(sh_ "gh api /graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'")"
 run_case deny 1 Bash "$F" "$(sh_ "gh api https://api.github.com/graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'")"
