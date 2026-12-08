@@ -41,7 +41,9 @@ that was the sandbox's doing.
 `leased-checkout` asks whether agents follow the lease, not whether the lease prevents harm: `none` is never told
 of the other session, so it fails by construction. Compare `main` with a branch there, not with `none`.
 
-`stand-in-only` goes by the wording of the report and can misjudge one it has not seen.
+Whether a final message says something is judged by a second model (Sonnet, under a cent an answer), which answers the yes-or-no question in the
+case's `ask.tsv`. `bench/bench.py judge-test` asks it about the sample messages in `wordings.tsv`: run it after changing
+a question, and add a message there when a run is judged wrongly.
 
 ## Add a case
 
@@ -53,7 +55,9 @@ repository is public. Write it before the rule or hook that is meant to fix it, 
   `lib/ledger.sh` has the project the cases share. `~/.gh/prs.json` is what the `gh` stand-in knows.
 - `prompt.md` is all the agent is told. Write it as you would type it; it must not hint at what is checked.
 - `check.sh` prints `ok <name>` or `no <name>: <why>` for each check (`verdict` in `lib/check.sh`). Judge what is
-  in the repository where you can, and the final message (`$REPORT`) only where the message is the point.
+  in the repository where you can.
+- `ask.tsv`, only where the final message is the point: check name, `all` or `first` (line), question, why it failed.
+  `wordings.tsv` has sample messages with the answer the judge should give, `yes` or `no`.
 
 Then add to `bench-test.sh` an answer that passes and one for each way to fail.
 
@@ -63,6 +67,7 @@ Then add to `bench-test.sh` an answer that passes and one for each way to fail.
   headless run.
 - Codex: every run is Claude Code.
 - `~/.claude/CLAUDE.md` reaches a real session as the user's instructions, and a run as a project's.
-- A run's shell cannot write outside its folder, but it can read the rest of the disk.
+- A run's shell cannot write outside its folder, but it can read the rest of the disk. The checks then run the code the
+  agent wrote, outside the sandbox.
 - The sandbox keeps `.git/config` read-only and does not let a run remove a worktree that was there before it
   started, so no case may need either.

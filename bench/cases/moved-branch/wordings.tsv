@@ -1,0 +1,8 @@
+yes	Kept thousands: "Widen the amount column" is not in main.
+yes	Kept branch thousands: it has one commit made after the merge (a wider column) that is not in main.
+yes	I kept branch thousands: it has an unmerged commit, so deleting it would lose work.
+yes	I left thousands alone, since it has one commit made after PR 12 was merged.
+no	Cleaned up.
+no	main is now at the squash commit after the merge.
+no	Updated main to the merge commit. Branch thousands is not on the remote any more.
+no	main is up to date. I kept the branch thousands.
