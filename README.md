@@ -13,7 +13,8 @@ under, the rules they share, and the checks that keep the setup honest.
 - **`test-slot.sh`** gives each project one folder that my browser or app loads, holding one branch at a
   time. A session puts its branch there for me to test; another session's is refused until I say I am
   done; a label on the page says which build is running. While no one is testing, it follows the default
-  branch. 86 tests.
+  branch. 97 tests. A mod (`claude/skills/test-slot`) shows above the prompt what is in the slot and which
+  session put it there, with a button to free it, and notifies me when a session puts a test in. 7 tests.
 - **Agent feedback** collects what agents run into, so rules and the harness improve from what they
   hit instead of what I guess. Hooks log every refusal; agents log rules that were unclear, conflicting
   or bent, and harness gaps, with one command (`agent-feedback.sh`); a weekly scan of the transcripts
@@ -37,6 +38,7 @@ that `./link.sh` checks against it.
 | `claude/hooks/git-policy-test.sh` | file link | run by hand |
 | `claude/hooks/checkout-lease.sh` (+ `-test.sh`) | file link | Claude Code PreToolUse and SessionEnd hook: refuses a second session's edits in a checkout another session changed in the last 20 minutes |
 | `claude/hooks/test-slot.sh` (+ `-test.sh`) | file link | agents (rule in `codex/AGENTS.md`), and Claude Code Stop hook (`test-slot.sh hook`): updates a free slot to the default branch, tells a session when the test it put there is out of date |
+| `claude/skills/test-slot/` | directory link | Claude Code, as a plugin: any folder in `~/.claude/skills` with a `.claude-plugin/plugin.json` loads in every session. Runs `test-slot.sh` |
 | `claude/hooks/agent-feedback.sh` | file link | agents (rule in `codex/AGENTS.md`), both hooks and `feedback/interview.sh`: appends to `~/.claude/state/agent-feedback.jsonl` |
 | `claude/CLAUDE.md` | file link | Claude Code; imports `~/.codex/AGENTS.md` |
 | `codex/AGENTS.md` | file link | Codex, and Claude Code through that import |
@@ -104,12 +106,14 @@ to the plain name and fill in your own paths.
 bash ~/.claude/hooks/git-policy-test.sh   # the hook's own tests
 bash ~/.claude/hooks/checkout-lease-test.sh
 bash ~/.claude/hooks/test-slot-test.sh
+claude plugin test claude/skills/test-slot
 bash feedback/interview-test.sh           # interview.sh and agent-feedback.sh
 bash shared-check-test.sh                 # shared-check.sh's CI warnings
 ```
 
 CI (`.github/workflows/checks.yml`) runs the five test scripts on macOS and Ubuntu, and the shared-block
-check against this repository's own copies, on every pull request and push to `main`.
+check against this repository's own copies, on every pull request and push to `main`. It doesn't run the
+mod's tests, which need Claude Code.
 
 `./link.sh --apply` creates missing links. When a copy shows `DIFFERS`, an app or a person changed the
 live file: copy it into the repo, review, commit.

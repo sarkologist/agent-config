@@ -6,3 +6,6 @@ claude/hooks/git-policy.immutable
 shared/targets
 codex/hooks.json
 reference/claude-settings.json
+# Claude Code writes its types beside a mod it loads.
+claude/skills/*/.claude-plugin/types/
+claude/skills/*/tsconfig.json

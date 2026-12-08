@@ -5,7 +5,10 @@
 #   test-slot.sh put [--take] [<ref>]   put a commit in the slot for the user to test (default: the
 #                                       checkout's HEAD). The slot is then this session's until released.
 #   test-slot.sh release [--take]       the user is done testing: back to the default branch, as on origin
+#   test-slot.sh release --of <id>      the same, if the slot still holds that test (id: from status --json),
+#                                       whoever's it is: for a button the user presses
 #   test-slot.sh status                 what the slot holds, for whom, since when
+#   test-slot.sh status --json          every project's test, for the mod that shows them (claude/skills/test-slot)
 #   test-slot.sh hook                   Stop hook (below); reads the hook's JSON on stdin
 #
 # Run it in any checkout or worktree of the project. The slot is $TEST_SLOT_ROOT (default
@@ -162,6 +165,9 @@ ago() {
   if [ $m -lt 120 ]; then echo "$m min ago"; elif [ $m -lt 2880 ]; then echo "$((m / 60)) hours ago"; else echo "$((m / 1440)) days ago"; fi
 }
 
+# The time of day, with the day if it isn't today.
+since() { perl -MPOSIX=strftime -e '@t = localtime $ARGV[0]; @n = localtime; print strftime("$t[7] $t[5]" eq "$n[7] $n[5]" ? "%H:%M" : "%d %b %H:%M", @t)' "${1:-0}"; }
+
 # Another session's test is in the slot.
 held() { owned && [ -f "$FILE" ] && [ "$(get kind)" = test ] && [ "$(get session)" != "$ME" ]; }
 refuse_held() {
@@ -214,23 +220,50 @@ hook() {
   exit 0
 }
 
+# A session's title, from its transcript; nothing if it has none there.
+title() {
+  local f
+  for f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$1.jsonl"; do
+    [ -f "$f" ] && grep -h '"type":"custom-title"' "$f" 2>/dev/null | tail -n 1 | jq -r '.customTitle // empty' 2>/dev/null && return
+  done
+}
+
+# {dir, tests}: where the state files are, and each project's test. `here`: in the project of this folder.
+tests_json() {
+  local here= f def merged
+  project "$PWD" && here=$MAIN
+  for f in "$STATE"/*/state.json; do
+    [ -f "$f" ] && [ "$(jq -r '.kind' "$f" 2>/dev/null)" = test ] && project "$(jq -r '.repo' "$f")" && [ "$FILE" = "$f" ] && owned || continue
+    merged=false def=$(default_ref) || def=
+    [ -n "$def" ] && g merge-base --is-ancestor "$(get commit)" "$def" 2>/dev/null && merged=true
+    jq -c --arg name "$NAME" --arg slot "$SLOT" --arg here "$here" --arg me "$ME" --arg base "$def" --argjson merged $merged \
+      --arg title "$(title "$(get session)")" --arg since "$(since "$(get at)")" \
+      '{id: "\(.at) \(.commit) \(.session)", name: $name, repo, slot: $slot, label, since: $since, title: $title,
+        here: (.repo == $here), mine: (.session == $me), base: $base, merged: $merged}' "$f"
+  done | jq -sc --arg dir "$STATE" '{dir: $dir, tests: .}'
+}
+
 LABEL= WHERE= FIRST=0
 first_time() { [ $FIRST = 0 ] || echo "The slot is new: the user has to load $SLOT, once, in the browser or app they test in, in place of the folder it loads now."; }
 cmd=${1:-}; [ $# -gt 0 ] && shift
 [ "$cmd" = hook ] && hook
 
-take=0 arg=
-for a in "$@"; do
-  case $a in
-    --take) take=1 ;;
-    -*) die "unknown option $a" ;;
-    *) [ -z "$arg" ] || die "one ref at most"; arg=$a ;;
+take=0 arg= of= json=0
+while [ $# -gt 0 ]; do
+  case $cmd:$1 in
+    put:--take|release:--take) take=1 ;;
+    release:--of) [ -n "${2:-}" ] || die "--of needs a test's id"; of=$2; shift ;;
+    status:--json) json=1 ;;
+    *:-*) die "unknown option $1" ;;
+    *) [ -z "$arg" ] || die "one ref at most"; arg=$1 ;;
   esac
+  shift
 done
-case $cmd in put) ;; release|status) [ -z "$arg" ] || die "$cmd takes no ref" ;; *) die "usage: test-slot.sh put [--take] [<ref>] | release [--take] | status" ;; esac
-project "$PWD" || die "run this in a git checkout of the project"
+case $cmd in put) ;; release|status) [ -z "$arg" ] || die "$cmd takes no ref" ;; *) die "usage: test-slot.sh put [--take] [<ref>] | release [--take | --of <id>] | status [--json]" ;; esac
 # Without a session id (a terminal, another agent), whoever works in this checkout.
-ME=${TEST_SLOT_SESSION:-${CLAUDE_CODE_SESSION_ID:-$(git rev-parse --show-toplevel)}}
+ME=${TEST_SLOT_SESSION:-${CLAUDE_CODE_SESSION_ID:-$(git rev-parse --show-toplevel 2>/dev/null)}}
+[ $json = 0 ] || { tests_json; exit; }
+project "$PWD" || die "run this in a git checkout of the project"
 
 case $cmd in
   status)
@@ -257,7 +290,9 @@ case $cmd in
 
   release)
     lock || die "another put or release is running; try again"
-    held && [ $take = 0 ] && refuse_held
+    if [ -n "$of" ]; then
+      owned && [ "$(get kind)" = test ] && [ "$(get at) $(get commit) $(get session)" = "$of" ] || die "that test is no longer in $SLOT"
+    else held && [ $take = 0 ] && refuse_held; fi
     g remote get-url origin >/dev/null 2>&1 && { g fetch -q origin || echo "test-slot: could not fetch; using origin as last fetched" >&2; }
     def=$(default_ref) || die "can't tell the default branch"
     fill default "$def" "$(g rev-parse "$def^{commit}")" "" || exit 1

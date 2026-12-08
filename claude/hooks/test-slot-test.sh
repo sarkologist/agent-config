@@ -103,6 +103,27 @@ q git -C "$R" branch squashed feat-a; slot s2 "$R" put squashed; q git -C "$R" b
 hook s2 "$B";                           t "its branch is gone (a squash merge): the holder is told" has "branch that is gone"
 hook s2 "$B";                           t "once" test -z "$OUT"
 
+echo "== for the mod"
+j() { [ "$(printf '%s' "$OUT" | jq -r "$1")" = "$2" ]; }
+export CLAUDE_CONFIG_DIR=$T/config; mkdir -p "$CLAUDE_CONFIG_DIR/projects/p"
+slot s2 "$B" put
+printf '%s\n' '{"type":"custom-title","customTitle":"Old"}' '{"type":"user"}' '{"type":"custom-title","customTitle":"Dots \"x\""}' > "$CLAUDE_CONFIG_DIR/projects/p/s2.jsonl"
+slot s2 "$B" status --json;             t "the test, this session's, in this project" j '.tests[0] | "\(.name) \(.label) \(.here) \(.mine) \(.merged)"' "my ext feat-b $(short "$B") true true true"
+t "where the state is" j .dir "$TEST_SLOT_STATE"
+t "the session's last title" j '.tests[0].title' 'Dots "x"'
+ID=$(printf '%s' "$OUT" | jq -r '.tests[0].id')
+slot s1 "$T" status --json;             t "outside a project too" j '.tests[0] | "\(.here) \(.mine)"' "false false"
+slot s1 "$A" put --take; slot s1 "$A" release --of "$ID"
+t "--of another test than the one there: refused" test $RC = 1
+t "that one stays" grep -q "feat-a" "$S/manifest.json"
+slot s1 "$A" status --json; ID=$(printf '%s' "$OUT" | jq -r '.tests[0].id'); t "no title: none" j '.tests[0].title' ""
+t "not merged" j '.tests[0].merged' false
+slot s2 "$B" release --of "$ID";        t "--of the one there: freed, whoever's it is" test $RC = 0
+slot s2 "$B" status --json;             t "a free slot isn't listed" j '.tests | length' 0
+slot s2 "$B" put --of x;                t "--of is release's" test $RC = 1
+slot s2 "$B" put
+unset CLAUDE_CONFIG_DIR
+
 echo "== release and the default branch"
 slot s2 "$B" release;                   t "back to the default branch" has "main $(short "$R" origin/main)"
 slot s1 "$A" status;                    t "free" has "free"
