@@ -392,6 +392,9 @@ def report(recs):
             left = (k, n)
             cells.append(cell)
         out.append(f"| **{c}** | " + " | ".join(cells) + " |")
+        hit = [[r["status"] == "pass" for r in done if r["case"] == c and r["arm"] == a and r.get("refusals")] for a in arms]
+        if any(hit):
+            out.append("| *passed, of those a hook refused* | " + " | ".join(f"{sum(v)}/{len(v)}" if v else "-" for v in hit) + " |")
         names = list(dict.fromkeys(k for r in done if r["case"] == c for k, _, _ in r["checks"]))
         for name in names:
             row = []
