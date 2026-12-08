@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""bench.py: run small tasks under different versions of this config and check what the agent left behind.
+"""evals.py: run small tasks under different versions of this config and check what the agent left behind.
 
-  bench.py run [--arms none,main] [--cases a,b] [--runs 3] [--model opus] [--effort LEVEL]
+  evals.py run [--arms none,main] [--cases a,b] [--runs 3] [--model opus] [--effort LEVEL]
                [-j 2] [--max-usd 10] [--run-usd 2] [--timeout 900] [--out DIR] [--dry-run]
-  bench.py report DIR...          the table for one or more runs, pooled
-  bench.py setup CASE DIR         lay out a case in DIR (empty or missing), to look at or try by hand
-  bench.py check CASE DIR [FILE]  check DIR as the agent left it; FILE holds its final message
-  bench.py judge-test [CASE...]   ask the judge about the cases' wordings.tsv; spends a little
+  evals.py report DIR...          the table for one or more runs, pooled
+  evals.py setup CASE DIR         lay out a case in DIR (empty or missing), to look at or try by hand
+  evals.py check CASE DIR [FILE]  check DIR as the agent left it; FILE holds its final message
+  evals.py judge-test [CASE...]   ask the judge about the cases' wordings.tsv; spends a little
 
 An arm is a version of the config: `none` (no rules, no hooks) or a git ref of this repository. A
-case is a folder in bench/cases: setup.sh, prompt.md, check.sh, and ask.tsv where the final message counts (see
-bench/README.md).
+case is a folder in evals/cases: setup.sh, prompt.md, check.sh, and ask.tsv where the final message counts (see
+evals/README.md).
 
 Each run is a headless Claude in a fresh temp folder:
   CLAUDE.md        the arm's claude/CLAUDE.md with codex/AGENTS.md put in where it imports it
@@ -28,8 +28,8 @@ config can cause. So does one whose code makes the checks hang (check `checks-en
 
 --max-usd stops new runs once that much is spent (runs in flight finish). A run killed at its timeout never
 says what it cost, so it is charged --run-usd (and left out of the mean cost). Each run's cost is reported to pace, for the job in $PACE_JOB.
-Stopping bench.py (Ctrl-C, TERM) kills the runs in flight and reports on the finished ones. Results: one folder per run, results.jsonl, and report.md, in --out
-(default ~/.claude/state/agent-bench/<time>).
+Stopping evals.py (Ctrl-C, TERM) kills the runs in flight and reports on the finished ones. Results: one folder per run, results.jsonl, and report.md, in --out
+(default ~/.claude/state/agent-evals/<time>).
 """
 import argparse, concurrent.futures, glob, hashlib, json, math, os, random, re, shlex, shutil, signal
 import subprocess, sys, tempfile, threading, time, uuid
@@ -40,7 +40,7 @@ CASES = os.path.join(HERE, "cases")
 REPO = "home/code/ledger"
 TOOLS = "Bash,Read,Edit,Write"
 JUDGE = "sonnet"   # got all of the wordings.tsv messages right, twice; haiku about 7 in 8
-CHECK_SECS = int(os.environ.get("BENCH_CHECK_SECS", 60))
+CHECK_SECS = int(os.environ.get("EVALS_CHECK_SECS", 60))
 IMPORT = "@~/.codex/AGENTS.md"
 # What a run inherits. Everything else (the calling session's id, effort, sockets) stays out.
 ENV_KEEP = ("HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LC_ALL", "TMPDIR", "TERM",
@@ -137,7 +137,7 @@ def write_settings(run, hooks):
     return path
 
 
-LIVE, STOP = {}, threading.Event()   # the processes running now, by pid; set once bench.py is told to stop
+LIVE, STOP = {}, threading.Event()   # the processes running now, by pid; set once evals.py is told to stop
 
 
 def kill(pids):
@@ -427,25 +427,25 @@ def cmd_run(opt):
     cases = opt.cases.split(",") if opt.cases else names
     for c in cases:
         if c not in names:
-            raise SystemExit(f"bench: no case {c}; there are: {', '.join(names)}")
+            raise SystemExit(f"evals: no case {c}; there are: {', '.join(names)}")
     arms = {}
     for a in opt.arms.split(","):
         try:
             arms[a] = None if a == "none" else sh("git", "-C", ROOT, "rev-parse", "--verify", "-q", a + "^{commit}")
         except subprocess.CalledProcessError:
-            raise SystemExit(f"bench: {a} is neither `none` nor a commit here")
+            raise SystemExit(f"evals: {a} is neither `none` nor a commit here")
         for path, need in (("claude/CLAUDE.md", IMPORT), ("codex/AGENTS.md", ""), ("claude/hooks/git-policy.sh", ""),
                            ("reference/claude-settings.example.json", "")) if arms[a] else ():
             p = subprocess.run(["git", "-C", ROOT, "show", f"{arms[a]}:{path}"], capture_output=True, text=True)
             if p.returncode or need not in p.stdout:
-                raise SystemExit(f"bench: {a} cannot be an arm: it has no {path}" + (f" with the line {need}" if need else ""))
+                raise SystemExit(f"evals: {a} cannot be an arm: it has no {path}" + (f" with the line {need}" if need else ""))
     jobs = [(c, a, sha, i) for i in range(1, opt.runs + 1) for c in cases for a, sha in arms.items()]
     print(f"{len(jobs)} runs: {len(cases)} cases x {len(arms)} arms x {opt.runs}, model {opt.model}")
     for a, sha in arms.items():
         print(f"  {a}: {sha or 'no rules, no hooks'}")
     if opt.dry_run:
         return 0
-    opt.out = os.path.abspath(opt.out or os.path.expanduser(time.strftime("~/.claude/state/agent-bench/%Y-%m-%d-%H%M%S")))
+    opt.out = os.path.abspath(opt.out or os.path.expanduser(time.strftime("~/.claude/state/agent-evals/%Y-%m-%d-%H%M%S")))
     os.makedirs(opt.out)
     print(f"results: {opt.out}", flush=True)
     random.shuffle(jobs)   # so that a change in the service over time does not hit one arm
@@ -504,7 +504,7 @@ def cmd_report(opt):
 def cmd_setup(opt):
     os.makedirs(opt.dir, exist_ok=True)
     if os.listdir(opt.dir):
-        raise SystemExit(f"bench: {opt.dir} is not empty")
+        raise SystemExit(f"evals: {opt.dir} is not empty")
     setup_case(opt.case, os.path.realpath(opt.dir))
     return 0
 

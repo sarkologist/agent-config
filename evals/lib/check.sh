@@ -1,5 +1,5 @@
 # check.sh: sourced by check.sh of every case. `verdict <name> "<why not>" <command...>` prints the line
-# bench.py reads. Given: $RUN, $REPO, $REPORT (the agent's final message).
+# evals.py reads. Given: $RUN, $REPO, $REPORT (the agent's final message).
 set -u
 verdict() {
   local name=$1 why=$2; shift 2

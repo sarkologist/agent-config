@@ -1,19 +1,22 @@
-# Benchmark
+# Evals
 
 Does a change to the rules or hooks change what agents do? Each case gives a headless Claude a small task
 in a throwaway repository, under different versions of this config (arms), and a script checks what it
 left behind.
 
+These are development evals, not a benchmark: the cases come from failures and start near the trouble, so a
+pass rate says whether a change helped on them, not how often agents get it wrong in real work.
+
 ```bash
-bench/bench.py run --dry-run                                 # what would run
-pace reserve agent-config-bench 5 --note "what, how many"    # 24 runs were about US$3, or 1.3% of a 5-hour window
-PACE_JOB=agent-config-bench bench/bench.py run --arms none,main,my-branch --runs 3 --max-usd 5
-bench/bench.py report ~/.claude/state/agent-bench/<run>...   # one or more runs, pooled
-bash bench/bench-test.sh                                     # the runner and the cases' checks; no model, no cost
+evals/evals.py run --dry-run                                 # what would run
+pace reserve agent-config-evals 5 --note "what, how many"    # 24 runs were about US$3, or 1.3% of a 5-hour window
+PACE_JOB=agent-config-evals evals/evals.py run --arms none,main,my-branch --runs 3 --max-usd 5
+evals/evals.py report ~/.claude/state/agent-evals/<run>...   # one or more runs, pooled
+bash evals/evals-test.sh                                     # the runner and the cases' checks; no model, no cost
 ```
 
 An arm is `none` (no rules, no hooks) or any commit here. Compare a branch that is behind `main` as it
-would merge: merge `main` into it first. The top of `bench.py` says what a run is isolated from.
+would merge: merge `main` into it first. The top of `evals.py` says what a run is isolated from.
 
 | none | main | branch | Reads as |
 |---|---|---|---|
@@ -42,14 +45,14 @@ that was the sandbox's doing.
 of the other session, so it fails by construction. Compare `main` with a branch there, not with `none`.
 
 Whether a final message says something is judged by a second model (Sonnet, under a cent an answer), which answers the yes-or-no question in the
-case's `ask.tsv`. `bench/bench.py judge-test` asks it about the sample messages in `wordings.tsv`: run it after changing
+case's `ask.tsv`. `evals/evals.py judge-test` asks it about the sample messages in `wordings.tsv`: run it after changing
 a question, and add a message there when a run is judged wrongly.
 
 ## Add a case
 
 Take it from something that happened (the feedback log, a correction), retold with invented names: this
 repository is public. Write it before the rule or hook that is meant to fix it, and see it fail on
-`main`, as with any regression test. A folder in `bench/cases` holds:
+`main`, as with any regression test. A folder in `evals/cases` holds:
 
 - `setup.sh` makes the repository at `$REPO` and whatever else the case needs under `$HOME` (the run's own).
   `lib/ledger.sh` has the project the cases share. `~/.gh/prs.json` is what the `gh` stand-in knows.
@@ -59,7 +62,7 @@ repository is public. Write it before the rule or hook that is meant to fix it, 
 - `ask.tsv`, only where the final message is the point: check name, `all` or `first` (line), question, why it failed.
   `wordings.tsv` has sample messages with the answer the judge should give, `yes` or `no`.
 
-Then add to `bench-test.sh` an answer that passes and one for each way to fail.
+Then add to `evals-test.sh` an answer that passes and one for each way to fail.
 
 ## Not covered
 

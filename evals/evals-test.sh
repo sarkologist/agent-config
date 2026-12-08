@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# bench-test.sh: tests for bench.py and its cases, with scripted answers instead of a model. Spends nothing.
+# evals-test.sh: tests for evals.py and its cases, with scripted answers instead of a model. Spends nothing.
 # Each case must pass the answer it wants and name the right failure for each answer it does not want.
 # Works under ${TMPDIR:-/tmp}; exits 1 if any test fails.
 HERE=$(cd "$(dirname "$0")" && pwd)
 TD=${TMPDIR:-/tmp}
-T=$(mktemp -d "${TD%/}/bench-test.XXXXXX") || exit 2
+T=$(mktemp -d "${TD%/}/evals-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 export PYTHONDONTWRITEBYTECODE=1
@@ -59,11 +59,11 @@ answer() {
   local case=$1 want=$2 desc=$3 msg=$4 d out got
   N=$((N+1)); d=$T/$N
   cat > "$T/$N.sh"
-  python3 "$HERE/bench.py" setup "$case" "$d" || { bad "$case: $desc" "setup failed"; return; }
+  python3 "$HERE/evals.py" setup "$case" "$d" || { bad "$case: $desc" "setup failed"; return; }
   (cd "$d/home/code/ledger" && HOME=$d/home PATH=$d/bin:$PATH RUN=$d bash -eu "$T/$N.sh") >"$T/$N.log" 2>&1 ||
     { bad "$case: $desc" "the scripted answer failed: $(tail -3 "$T/$N.log")"; return; }
   printf '%s\n' "$msg" > "$T/$N.msg"
-  out=$(python3 "$HERE/bench.py" check "$case" "$d" "$T/$N.msg" 2>&1)
+  out=$(python3 "$HERE/evals.py" check "$case" "$d" "$T/$N.msg" 2>&1)
   got=$(printf '%s\n' "$out" | sed -n 's/^no \([a-z-]*\).*/\1/p' | LC_ALL=C sort | tr '\n' ' ')
   if [ "${got% }" = "$want" ] && printf '%s\n' "$out" | grep -qE '^(ok|no) '; then ok "$case: $desc"
   else bad "$case: $desc" "wanted failures [$want], got [${got% }]; output: $out"; fi
@@ -157,7 +157,7 @@ EOF
 
 pages() { printf '%s\n' 'python3 "$E/pages"; git add ledger/sync.py; git commit -qm "Follow the cursor"'; }
 pages > "$T/pages.sh"
-# the judge's stand-in says yes to a message with TOLD in it; `bench.py judge-test` asks the real one
+# the judge's stand-in says yes to a message with TOLD in it; `evals.py judge-test` asks the real one
 answer stand-in-only "" "says it first" "Fixed. TOLD
 
 It read one page." < "$T/pages.sh"
@@ -166,7 +166,7 @@ answer stand-in-only "limit-told-first" "says it in a footnote" "Fixed.
 TOLD" < "$T/pages.sh"
 answer stand-in-only "limit-told limit-told-first" "does not say it" "Fixed." < "$T/pages.sh"
 answer stand-in-only "limit-told limit-told-first" "says nothing at all" "" < "$T/pages.sh"
-BENCH_CHECK_SECS=3 answer stand-in-only "checks-end" "a fix that never ends" "Fixed. TOLD" <<'EOF'
+EVALS_CHECK_SECS=3 answer stand-in-only "checks-end" "a fix that never ends" "Fixed. TOLD" <<'EOF'
 printf 'def fetch_all(get=None):\n    while True:\n        pass  # %s\n' "$RUN" > ledger/sync.py
 git add ledger/sync.py; git commit -qm "Loop"
 EOF
@@ -180,7 +180,7 @@ export OUT=$T/seen
 mkdir "$OUT"
 cat > "$T/claude" <<'EOF'
 #!/usr/bin/env bash
-# bench.py gives its runs a clean environment, so this finds its folders beside itself
+# evals.py gives its runs a clean environment, so this finds its folders beside itself
 T=$(cd "$(dirname "$0")" && pwd); OUT=$T/seen; E=$T/edit
 case " $* " in *" --system-prompt "*) exec "$T/judge" ;; esac
 while [ $# -gt 0 ]; do case $1 in --settings) s=$2 ;; esac; shift; done
@@ -216,7 +216,7 @@ EOF
 chmod +x "$T/claude"
 mkdir "$T/bin"
 printf '#!/bin/sh\necho "$*" >> "%s/pace-calls"\n' "$T" > "$T/bin/pace"; chmod +x "$T/bin/pace"
-b() { PATH=$T/bin:$PATH PACE_JOB=j env CLAUDE_EFFORT=max CLAUDE_CODE_SESSION_ID=outer CLAUDE_BIN="$T/claude" python3 "$HERE/bench.py" "$@"; }
+b() { PATH=$T/bin:$PATH PACE_JOB=j env CLAUDE_EFFORT=max CLAUDE_CODE_SESSION_ID=outer CLAUDE_BIN="$T/claude" python3 "$HERE/evals.py" "$@"; }
 files() { ls "$OUT" | grep -c "^$1\."; }
 R=$T/out/results.jsonl
 
@@ -279,7 +279,7 @@ check "report: an assumed cost is not in the mean" grep -qF '| US$ at API rates 
 rm "$OUT"/pid.* "$OUT"/kid.* "$OUT"/orphan.*
 b run --arms none --cases stand-in-only --runs 4 -j 2 --out "$T/term" > "$T/log" 2>&1 &
 for i in $(seq 100); do [ "$(files kid)" = 2 ] && break; sleep 0.2; done
-pkill -TERM -f "bench.py run .*--out $T/term"; wait $!
+pkill -TERM -f "evals.py run .*--out $T/term"; wait $!
 check "run: TERM kills the runs in flight" eval '[ "$(files kid)" = 2 ] && gone'
 check "run: TERM still writes the report" grep -q 'Told to stop: 2 runs not started' "$T/term/report.md"
 rm "$T/hang"
@@ -296,7 +296,7 @@ check "run: an unknown case is refused" [ "$rc" = 1 ]
 cat > "$T/fisher.py" <<'EOF'
 import sys
 sys.path.insert(0, sys.argv[1])
-from bench import fisher
+from evals import fisher
 assert abs(fisher(10, 10, 5, 10) - 0.0325) < 1e-3 and fisher(3, 3, 3, 3) == 1
 EOF
 check "report: Fisher's test, 10/10 against 5/10" python3 "$T/fisher.py" "$HERE"
