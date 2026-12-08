@@ -15,7 +15,7 @@ under, the rules they share, and the checks that keep the setup honest.
   done; a label on the page says which build is running. While no one is testing, it follows the default
   branch. 107 tests. A mod (`claude/skills/test-slot`) shows above the prompt what is in the slot and which
   session put it there, with a button to free it; while no one is testing, what the default branch last
-  got, with a button to dismiss that until the branch moves on. 19 tests.
+  got, with a button to dismiss that until the branch moves on. 21 tests.
 - **Agent feedback** collects what agents run into, so rules and the harness improve from what they
   hit instead of what I guess. Hooks log every refusal; agents log rules that were unclear, conflicting
   or bent, and harness gaps, with one command (`agent-feedback.sh`); a weekly scan of the transcripts

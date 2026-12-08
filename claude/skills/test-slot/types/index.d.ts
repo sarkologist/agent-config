@@ -38,6 +38,8 @@ declare module 'claude-code' {
       tests: Shaped<Test[]>
       /** The tests being freed, by id. */
       freeing: string[]
+      /** The project's folder, as last known; '' if none. */
+      repo: string
       /** `isDismissed`: that commit's line was dismissed, here or in another session. */
       free: Shaped<(Free & { isDismissed: boolean }) | null>
     }

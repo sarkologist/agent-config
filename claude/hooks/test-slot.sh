@@ -240,7 +240,7 @@ brought() {
     n=${s#Merge pull request } b=$(g log -1 --format=%b "$1" | sed -n 1p)
     [ -z "$b" ] || s="$b (${n%% *})" ;;
   esac
-  printf '%s' "$s" | jq -Rrs 'gsub("\\p{Cc}+"; " ") | .[:200]'
+  printf '%s' "$s" | jq -Rrs '.[:200] | gsub("\\p{Cc}+"; " ")'
 }
 
 # {dir, repo, tests, free}: where the state files are, the project of this folder ("" if none), each project's

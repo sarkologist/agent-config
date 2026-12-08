@@ -14,11 +14,12 @@ const LOOKS_PER_CHECK = 12
 // Change the tag when Test's fields change: it declines what an earlier version stored.
 const tests = atom({ plugin: 'test-slot', key: 'tests' } as const, [], { shape: 'tests-2' })
 const freeing = atom({ plugin: 'test-slot', key: 'freeing' } as const, [])
+const project = atom({ plugin: 'test-slot', key: 'repo' } as const, '')
 // Likewise for Free's.
 const free = atom({ plugin: 'test-slot', key: 'free' } as const, null, { shape: 'free-1' })
 
 let dir: string | undefined // where the state files are
-let repo = '' // the project's folder, as last known
+let repo = '' // project's value, which /clear empties; a reload of the mod empties this one
 let seen = ''
 let looks = 0
 let isLooking = false
@@ -50,22 +51,27 @@ const isDismissed = async ($: EngineInterface, slot: Free) =>
 const markDismissed = ($: EngineInterface, slot: Free) =>
   update($, free, was => (was?.repo === slot.repo && was.commit === slot.commit ? { ...was, isDismissed: true } : was))
 
+const exists = async ($: EngineInterface, path: string) =>
+  (await $.fs.stat(path).catch(() => undefined)) !== undefined
+
 // The session's folder may be a worktree that has been removed, as after a merge: then the project it was in.
-const status = async ($: EngineInterface) => {
-  const folders = [await $.session.root(), repo, await $.session.cwd()].filter(folder => folder !== '')
-  for (const folder of new Set(folders)) {
-    const answer = await run($, ['status', '--json'], folder, 20_000).catch(() => undefined)
-    if (answer) return answer
+const folderToAsk = async ($: EngineInterface) => {
+  for (const folder of [await $.session.root(), repo || (await read($, project)), await $.session.cwd()]) {
+    if (folder !== '' && (await exists($, folder))) return folder
   }
-  return run($, ['status', '--json'], '/', 20_000)
+  return '/'
 }
 
 const ask = async ($: EngineInterface): Promise<void> => {
-  const { exitCode, stdout, stderr } = await status($)
+  const folder = await folderToAsk($)
+  const { exitCode, stdout, stderr } = await run($, ['status', '--json'], folder, 20_000)
   if (exitCode !== 0) throw new Error(stderr)
   const answer = JSON.parse(stdout) as { dir: string; repo: string; tests: Test[]; free: Free | null }
   dir = answer.dir
-  repo = answer.repo
+  if (folder !== '/') {
+    repo = answer.repo
+    await update($, project, () => answer.repo)
+  }
   const shown = answer.tests.filter(test => test.here || test.mine)
   await update($, tests, () => shown)
   const slot = answer.free
@@ -86,7 +92,7 @@ const look = async ($: EngineInterface) => {
     // The id too: /clear starts another session in this one, with none of the values kept here.
     // The day: `since` leaves it out when it is today. And a slot that was deleted, which changes no state.
     const slot = await read($, free)
-    const isDeleted = slot !== null && !(await $.fs.stat(slot.slot).catch(() => undefined))
+    const isDeleted = slot !== null && !(await exists($, slot.slot))
     const day = new Date(await $.clock.now()).toDateString()
     const now = `${await $.session.id()} ${await $.session.root()} ${day} ${isDeleted}\n${dir === undefined ? '' : await versions($, dir)}`
     const isDue = ++looks % LOOKS_PER_CHECK === 0 && (hasFailed || (await read($, tests)).length > 0)
