@@ -14,6 +14,7 @@
 #
 # Which readers follow symlinks (tested 2026-12-02, Claude Code desktop, codex-cli 0.167):
 #   Claude Code: hook scripts and their config, CLAUDE.md                     -> file links work
+#   Claude Code: skills/<name> holding a plugin (tested 2026-12-08, 2.1.335)  -> link the directory
 #   Codex: AGENTS.md                                                          -> file link works
 #   Codex: rules/*.rules, skills/<name>/SKILL.md   file link silently IGNORED -> link the directory
 #   Codex: hooks.json                     untested; a link keeps the path, so trust should hold -> copy
@@ -24,7 +25,7 @@ R=$(cd "$(dirname "$0")" && pwd)
 LINKS="claude/CLAUDE.md claude/hooks/git-policy.sh claude/hooks/git-policy-test.sh
 claude/hooks/git-policy.repos claude/hooks/git-policy.immutable
 claude/hooks/checkout-lease.sh claude/hooks/checkout-lease-test.sh claude/hooks/agent-feedback.sh
-claude/hooks/test-slot.sh claude/hooks/test-slot-test.sh
+claude/hooks/test-slot.sh claude/hooks/test-slot-test.sh claude/skills/test-slot
 codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards"
 LOCAL_COPIES="codex/hooks.json"
 apply=0; [ "${1:-}" = --apply ] && apply=1
