@@ -704,6 +704,55 @@ run_case allow "" Bash "$R" "$(sh_ "(if a; then cd /tmp; fi); cd $F && git commi
 run_case allow "" Bash "$F" "$(sh_ "if a; then cd $WT; fi; git commit -m x")"
 run_case deny 4 Bash "$V" "$(sh_ 'if a; then cd /tmp; fi; echo x > raw/a.md')"
 
+echo "== blocks: loops, guards and closers"
+# a loop's else may follow a cd from an earlier iteration
+run_case deny 1 Bash "$F" "$(sh_ "for i in 1 2; do if [ \$i = 1 ]; then cd $R; else git commit -m x; fi; done")"
+# many conditional cds must not push a real directory out of the set
+C4='if a; then cd a; fi; if a; then cd b; fi; if a; then cd c; fi; if a; then cd d; fi;'
+run_case deny 1 Bash "$F" "$(sh_ "$C4 if a; then :; else cd $R; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "$C4 if a; then cd e; fi; if a; then cd f; fi; git commit -m x")"
+# a guard that exits leaves only the directory it guards
+run_case allow "" Bash "$R" "$(sh_ "if ! cd $WT; then echo fail; exit 1; fi; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else exit 1; fi; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "if cd $WT; then :; else echo fail; exit 1; fi; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "if cd $WT
+then git commit -m x
+fi")"
+# ... but only where the exit certainly ends the branch
+run_case deny 1 Bash "$R" "$(sh_ "if a; then b || exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else b || exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else b ||
+exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else b || { c; exit 1; }; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else (exit 1); fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else env exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else return 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if ! cd $WT; then git commit -m x; fi")"
+run_case deny 1 Bash "$R" "$(sh_ "if cd $WT && a; then :; else git commit -m x; fi")"
+run_case deny 1 Bash "$F" "$(sh_ "if cd $R && a; then :; else git commit -m x; fi")"
+run_case deny 1 Bash "$F" "$(sh_ "case x in a) cd $R;; b) exit 1;; esac; git commit -m x")"
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then :; else exit 1; fi > raw/a.md')"
+run_case deny 4 Bash "$V" "$(sh_ 'if ! cd /tmp; then exit 1; fi > raw/a.md')"
+# a keyword may follow fi, done or esac directly
+run_case deny 3 Bash "$WT" "$(sh_ 'if false; then if true; then :; fi else git add -A; fi')"
+run_case deny 3 Bash "$WT" "$(sh_ 'if while false; do :; done then git add -A; fi')"
+run_case deny 1 Bash "$R" "$(sh_ 'if false; then cd /tmp; if true; then :; fi fi; git commit -m x')"
+run_case deny 3 Bash "$WT" "$(sh_ "zsh -Oc 'git add -A'")"
+run_case deny 3 Bash "$WT" "$(sh_ "zsh -O -c 'git add -A'")"
+run_case deny 3 Bash "$WT" "$(sh_ "bash <<'A'
+exec <<'B'
+git add -A
+B
+A")"
+run_case allow "" Bash "$WT" "$(sh_ "bash -c 'exec 2>&1; cat' <<'A'
+git add -A
+A")"
+# nested shells after conditional cds are read once, not once per directory
+t0=$(date +%s)
+run_case deny 3 Bash "$WT" "$(sh_ "$C4 bash -c \"$C4 bash -c '$C4 eval \\\"$C4 git add -A\\\"'\"")"
+check "nested shells after conditional cds stay fast" [ $(( $(date +%s) - t0 )) -lt 5 ]
+
 echo "== robustness"
 raw_case "empty stdin" ''
 raw_case "non-JSON stdin" 'not json {'

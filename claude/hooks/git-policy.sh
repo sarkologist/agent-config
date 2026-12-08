@@ -276,8 +276,8 @@ command -v git >/dev/null 2>&1 || GIT_MISSING=1
 
 # Tokenizer (awk, linear time). Splits into segments on ; && || | & newline ( ) { } $( ` ,
 # honours '...' "..." \ quoting, skips comments and heredoc bodies, and prints bash
-# assignments: T[i]=token, SS[s]/SE[s]=token range of segment s, HB[i]=body of the heredoc
-# whose delimiter is token i. Operator tokens start with \035 (">", ">>", "&>", ">|", ">&",
+# assignments: T[i]=token, SS[s]/SE[s]=token range of segment s, SP[s]=1 if only ; or newline
+# separates s from the segment before, HB[i]=body of the heredoc whose delimiter is token i. Operator tokens start with \035 (">", ">>", "&>", ">|", ">&",
 # "<", "<<", "<<<", "<&", "<>"; an input operator or ">&" keeps the fd number written before
 # it, as "3<<"); "\035(" and "\035)" are one-token segments
 # marking subshell entry/exit; \034 marks unknown text.
@@ -298,9 +298,10 @@ function fseg(   k) {
     if (segh[D, k]) HDT[segh[D, k]] = nt
     printf "T[%d]=%s\n", nt, q(segt[D, k]); nt++
   }
-  ns++; segn[D] = 0
+  if (!joined) printf "SP[%d]=1\n", ns
+  ns++; segn[D] = 0; joined = 0
 }
-function mark(m) { printf "SS[%d]=%d;SE[%d]=%d\nT[%d]=%s\n", ns, nt, ns, nt + 1, nt, q(OP m); nt++; ns++ }
+function mark(m) { printf "SS[%d]=%d;SE[%d]=%d\nT[%d]=%s\n", ns, nt, ns, nt + 1, nt, q(OP m); nt++; ns++; joined = 1 }
 function subst(term) {
   mark("(")
   D++; tok[D] = ""; has[D] = 0; segn[D] = 0; hdw[D] = 0
@@ -407,15 +408,15 @@ function scan(term,   c, nx, j, depth) {
     if (c == "#" && !has[D]) { while (P <= n && C[P] != "\n") P++; continue }
     if (c == ";") { ftok(); fseg(); P++; continue }
     if (c == "&") {
-      if (C[P + 1] == "&") { ftok(); fseg(); P += 2; continue }
+      if (C[P + 1] == "&") { ftok(); fseg(); joined = 1; P += 2; continue }
       if (C[P + 1] == ">") {
         ftok(); P += 2
         if (C[P] == ">") { P++; addtok(OP "&>>") } else addtok(OP "&>")
         continue
       }
-      ftok(); fseg(); P++; continue
+      ftok(); fseg(); joined = 1; P++; continue
     }
-    if (c == "|") { ftok(); fseg(); P++; if (C[P] == "|" || C[P] == "&") P++; continue }
+    if (c == "|") { ftok(); fseg(); joined = 1; P++; if (C[P] == "|" || C[P] == "&") P++; continue }
     if (c == "(") { ftok(); fseg(); mark("("); depth++; P++; continue }
     if (c == ")") {
       ftok(); fseg(); P++
@@ -431,7 +432,7 @@ function scan(term,   c, nx, j, depth) {
     if ((c == "{" || c == "}") && !has[D]) {
       nx = C[P + 1]
       if (P == n || nx == " " || nx == "\t" || nx == "\n" || (c == "}" && (nx == ";" || nx == "&" || nx == "|" || nx == ")" || nx == "<" || nx == ">"))) {
-        ftok(); fseg(); P++; continue
+        ftok(); fseg(); joined = 1; P++; continue
       }
     }
     if (c == ">" || c == "<") { redir(c); continue }
@@ -447,7 +448,7 @@ BEGIN {
   SPC["|"] = 1; SPC["\n"] = 1   # BSD awk split(..., "|") also splits on newline, dropping "\n"
   s = ENVIRON["GP_CMD"]; nt = ENVIRON["GP_TB"] + 0; ns = ENVIRON["GP_SB"] + 0
   n = split(s, C, "")
-  P = 1; D = 0; nhd = 0; hdi = 0
+  P = 1; D = 0; nhd = 0; hdi = 0; joined = 0
   scan("")
   printf "NT=%d;NS=%d\n", nt, ns
 }'
@@ -461,12 +462,28 @@ tokenize() {  # appends segments of $1 to T/SS/SE
 
 # ---------------------------------------------------------------- git helpers
 RI_DIR=$UNK
+RC_DIR=() RC_CDIR=() RC_TOP=() RC_BRANCH=() RC_DEFS=()   # what repo_info found, by directory
 repo_info() {  # repo_info DIR -> RI_CDIR RI_TOP RI_BRANCH RI_DEFS; 1 if not a repo
-  local d=$1 out
+  local d=$1 i
   [ -n "$GIT_MISSING" ] && return 1
   case $d in *"$UNK"*) return 1 ;; esac
-  if [ "$d" = "$RI_DIR" ]; then [ -n "$RI_CDIR" ]; return; fi
-  RI_DIR=$d RI_CDIR= RI_TOP= RI_BRANCH= RI_DEFS=
+  if [ "$d" != "$RI_DIR" ]; then
+    RI_DIR=$d
+    for i in "${!RC_DIR[@]}"; do
+      [ "${RC_DIR[i]}" = "$d" ] || continue
+      RI_CDIR=${RC_CDIR[i]} RI_TOP=${RC_TOP[i]} RI_BRANCH=${RC_BRANCH[i]} RI_DEFS=${RC_DEFS[i]}
+      [ -n "$RI_CDIR" ]; return
+    done
+    read_repo "$d"
+    i=${#RC_DIR[@]}
+    RC_DIR[i]=$d RC_CDIR[i]=$RI_CDIR RC_TOP[i]=$RI_TOP RC_BRANCH[i]=$RI_BRANCH RC_DEFS[i]=$RI_DEFS
+  fi
+  [ -n "$RI_CDIR" ]
+}
+read_repo() {
+  local d=$1 out
+  RI_CDIR= RI_TOP= RI_BRANCH= RI_DEFS=
+  [ -d "$d" ] || return 1
   out=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir --show-toplevel 2>/dev/null) || return 1
   case $out in *"$NL"*) ;; *) return 1 ;; esac
   RI_CDIR=${out%%"$NL"*} RI_TOP=${out#*"$NL"}
@@ -860,20 +877,28 @@ do_gh() {  # do_gh ARGS... -> rules 1 and 6 on gh subcommands
 
 # ---------------------------------------------------------------- segment processing
 # DIRS: the directories a command may run in, one per line. More than one after a block whose cd may
-# not have run (if a; then cd x; fi). CURDIR: the one being checked.
+# not have run (if a; then cd x; fi). CURDIR: the one being checked. NREC: nested strings parsed so far.
 DIRS=$BASE
 CURDIR=$BASE
 DSN=0
 SKIPB=
+NREC=0
 
-union() {  # union SET... -> UNI: the distinct lines of the sets, at most 16 (conditional cds multiply)
-  local d k=0 IFS=$NL
+union() {  # union SET... -> UNI: the distinct lines of the sets
+  # Conditional cds multiply: past 16, directories that do not exist go first; 64 at most are kept.
+  local d k=0 all IFS=$NL
   UNI=
   for d in $*; do
     case $NL$UNI$NL in *"$NL$d$NL"*) continue ;; esac
-    [ $k -ge 16 ] && return
     UNI=$UNI${UNI:+$NL}$d; k=$((k+1))
   done
+  [ $k -gt 16 ] || return
+  all=$UNI UNI= k=0
+  for d in $all; do
+    [ -d "$d" ] && [ $k -lt 64 ] || continue
+    UNI=$UNI${UNI:+$NL}$d; k=$((k+1))
+  done
+  UNI=${UNI:-${all%%"$NL"*}}
 }
 
 fdnum() {  # fdnum WORD -> FDN; 1 if WORD is not a plausible fd number
@@ -943,12 +968,12 @@ inplace_paths() {  # inplace_paths sed|perl ARGS... -> rule 4 on the edited file
 }
 
 recurse() {  # recurse STRING LEVEL: run the parser on a nested shell string
-  local s0=$NS sd=$CURDIR sds=$DIRS
+  local s0=$NS sds=$DIRS
   [ "$2" -ge 4 ] && return
+  NREC=$((NREC+1)); [ $NREC -gt 500 ] && return   # heredocs that run each other multiply
   tokenize "$1" || return
-  DIRS=$CURDIR
   process_segs "$s0" "$NS" $(($2 + 1))
-  CURDIR=$sd DIRS=$sds
+  DIRS=$sds
 }
 
 run_fd() {  # run_fd FD LEVEL: a shell runs what FD holds, if a heredoc or here-string shows it
@@ -986,26 +1011,48 @@ do_git() {  # do_git LEVEL ARGS-after-git...
 # The functions below are parts of process_segs and use its local variables.
 
 # A block (if, while, until, for, select, case) may or may not run each of its parts, so:
+#   BBEG[n]  directories at its start
 #   BST[n]   directories at its start or after its condition, where the next branch begins
 #   BOUT[n]  directories at the end of the branches seen so far
 #   BELSE[n] set once there is an else: then one of the branches did run
-block_open() { bln=$((bln+1)); BST[bln]=$DIRS BOUT[bln]= BELSE[bln]=; }
+#   BLOOP[n] set in a loop and in blocks inside it
+# DIRS is empty between an `exit` that ends a branch and the else, elif or fi after it.
+block_open() {  # block_open KEYWORD
+  local l=${BLOOP[bln]}
+  bln=$((bln+1)); BBEG[bln]=$DIRS BST[bln]=$DIRS BOUT[bln]= BELSE[bln]=
+  case $1 in if|case) BLOOP[bln]=$l ;; *) BLOOP[bln]=1 ;; esac
+}
+block_then() {  # at then or do
+  [ $bln -gt 0 ] || return
+  if [ -n "$CDYES" ]; then DIRS=$CDYES BST[bln]=$CDNO
+  else union "${BST[bln]}" "$DIRS"; BST[bln]=$UNI   # the condition may cd
+  fi
+  CDYES= CDNO=
+}
+block_else() {  # block_else else|elif
+  [ $bln -gt 0 ] || return
+  union "${BOUT[bln]}" "$DIRS"; BOUT[bln]=$UNI DIRS=${BST[bln]}
+  if [ -n "${BLOOP[bln]}" ]; then union "$DIRS" "${BOUT[bln]}"; DIRS=$UNI; fi   # an earlier iteration may have run them
+  [ "$1" = else ] && BELSE[bln]=1
+}
 block_close() {
   [ $bln -gt 0 ] || return
   if [ -n "${BELSE[bln]}" ]; then union "${BOUT[bln]}" "$DIRS"; else union "$DIRS" "${BOUT[bln]}" "${BST[bln]}"; fi
-  DIRS=$UNI bln=$((bln-1))
+  DIRS=${UNI:-${BST[bln]}} bln=$((bln-1))
+}
+
+next_is() {  # next_is WORD...: only ; or newline, then one of these words, follows the segment
+  local x
+  [ $si -lt $se ] && [ -n "${SP[si]}" ] || return 1
+  for x; do [ "${T[SS[si]]}" = "$x" ] && return 0; done
+  return 1
 }
 
 group_stdin() {  # a group or block may run a shell on a heredoc or here-string given to it
   local body
   for body in "${own[@]}"; do
     [ -n "$body" ] || continue
-    d=$DIRS
-    while [ -n "$d" ]; do
-      CURDIR=${d%%"$NL"*}
-      case $d in *"$NL"*) d=${d#*"$NL"} ;; *) d= ;; esac
-      SKIPB=$body; recurse "$body" "$lvl"
-    done
+    SKIPB=$body; recurse "$body" "$lvl"
   done
 }
 
@@ -1026,11 +1073,9 @@ change_dir() {
   esac
 }
 
-run_cmd() {  # check the command $cmd with $args, run in CURDIR
+run_shell() {  # check what the shell $cmd with $args runs, in each of DIRS
   local hasc hass
   case $cmd in
-    git) do_git "$lvl" "${args[@]}" ;;
-    gh) do_gh "${args[@]}" ;;
     bash|sh|zsh|dash|ksh|mksh|ash|yash|posh)
       j=0 hasc=0 hass=0
       while [ $j -lt ${#args[@]} ]; do
@@ -1042,7 +1087,8 @@ run_cmd() {  # check the command $cmd with $args, run in CURDIR
             j=$((j+1))
             case $cmd:$t in
               zsh:*o?*|*ksh:*o?*) t=${t%%o*} ;;            # -oNAME: the name is attached
-              *) nx=${t//[!oO]/}; j=$((j+${#nx})) ;;       # each o or O takes an argument
+              bash:*|sh:*) nx=${t//[!oO]/}; j=$((j+${#nx})) ;;   # each o or O takes an argument
+              *) nx=${t//[!o]/}; j=$((j+${#nx})) ;;
             esac
             case $t in *c*) hasc=1 ;; esac
             case $t in *s*) hass=1 ;; esac ;;
@@ -1058,6 +1104,13 @@ run_cmd() {  # check the command $cmd with $args, run in CURDIR
       t=${args[0]}; [ "$t" = -- ] && t=${args[1]}
       fdpath "$t" && run_fd "$FDN" "$lvl" ;;
     eval) recurse "${args[*]}" "$lvl" ;;
+  esac
+}
+
+run_cmd() {  # check the command $cmd with $args, run in CURDIR
+  case $cmd in
+    git) do_git "$lvl" "${args[@]}" ;;
+    gh) do_gh "${args[@]}" ;;
     tee|mv|rm|rmdir|ln) nonopt "" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
     touch) nonopt "-t -d -r -A" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
     truncate) nonopt "-s -r" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
@@ -1073,8 +1126,8 @@ run_cmd() {  # check the command $cmd with $args, run in CURDIR
 }
 
 process_segs() {  # process_segs FIRST END LEVEL
-  local si=$1 se=$2 lvl=$3 k b t op nx i nw cmd j fd ex g0 d bln=0 IFS=$' \t\n'
-  local -a w W args own BST BOUT BELSE EIN
+  local si=$1 se=$2 lvl=$3 k b t op nx i nw cmd j fd ex g0 d x bln=0 kw neg wrap closed CDYES= CDNO= IFS=$' \t\n'
+  local -a w W args own BBEG BST BOUT BELSE BLOOP EIN
   # EIN: heredoc text by fd, from the command this is nested in and from `exec 3<<EOF`
   for fd in "${!IN[@]}"; do [ "${IN[fd]}" = "$SKIPB" ] || EIN[fd]=${IN[fd]}; done
   SKIPB=
@@ -1111,29 +1164,31 @@ process_segs() {  # process_segs FIRST END LEVEL
         *) w[${#w[@]}]=$t ;;
       esac
     done
-    d=$DIRS   # a redirection is opened before its command runs
+    d=$DIRS
+    case ${w[0]} in fi|done|esac) union "${BBEG[bln]}" "$DIRS"; d=$UNI ;; esac   # opened before the block runs
     while [ ${#W[@]} -gt 0 ] && [ -n "$d" ]; do
       check_paths "redirection" "${d%%"$NL"*}" "${W[@]}"
       case $d in *"$NL"*) d=${d#*"$NL"} ;; *) d= ;; esac
     done
     # strip reserved words, wrappers and assignments
-    i=0; nw=${#w[@]}
+    i=0; nw=${#w[@]} kw= neg=0 wrap= closed=
     while [ $i -lt $nw ]; do
       t=${w[i]}
       if [[ $t =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then i=$((i+1)); continue; fi
       case $t in
-        if|while|until) block_open ;;
-        then|do) if [ $bln -gt 0 ]; then union "${BST[bln]}" "$DIRS"; BST[bln]=$UNI; fi ;;   # the condition may cd
-        elif|else)
-          if [ $bln -gt 0 ]; then
-            union "${BOUT[bln]}" "$DIRS"; BOUT[bln]=$UNI DIRS=${BST[bln]}
-            [ "$t" = else ] && BELSE[bln]=1
-          fi ;;
+        if|while|until) block_open "$t"; kw=$t ;;
+        then|do) block_then; kw= ;;
+        elif|else) block_else "$t"; kw=$t ;;
+        fi|done|esac) block_close; closed=1 ;;   # another keyword may follow: `fi else`, `fi fi`
+        '!') neg=$((1-neg)) ;;
+        coproc) ;;
+        *) t= ;;
       esac
-      case $t in if|then|elif|else|do|while|until|'!'|coproc) i=$((i+1)); continue ;; esac
+      if [ -n "$t" ]; then i=$((i+1)); continue; fi
+      t=${w[i]}
       case ${t##*/} in
         env|command|builtin|exec|nohup|time|sudo)
-          cmd=${t##*/}; i=$((i+1)); [ "$cmd" = exec ] && ex=1
+          cmd=${t##*/}; i=$((i+1)) wrap=1; [ "$cmd" = exec ] && ex=1
           while [ $i -lt $nw ]; do
             case $cmd:${w[i]} in env:-C*|env:--chdir*|sudo:-D*|sudo:--chdir*) OTHERDIR=1 ;; esac
             case $cmd:${w[i]} in
@@ -1145,10 +1200,12 @@ process_segs() {  # process_segs FIRST END LEVEL
         *) break ;;
       esac
     done
+    [ -n "$closed" ] && group_stdin
     if [ $i -ge $nw ]; then
       if [ $ex = 1 ]; then   # exec with only redirections: they last (a cleared fd may be a subshell's, so keep it)
+        [ "${IN[0]}" = "${EIN[0]}" ] || run_fd 0 "$lvl"   # a shell reading its script from stdin goes on there
         for fd in "${!IN[@]}"; do [ -n "${IN[fd]}" ] && EIN[fd]=${IN[fd]}; done
-      else
+      elif [ -z "$closed" ]; then
         group_stdin   # after `{ …; }` or `( … )`
       fi
       continue
@@ -1156,9 +1213,17 @@ process_segs() {  # process_segs FIRST END LEVEL
     cmd=${w[i]##*/}
     args=("${w[@]:i+1}")
     case $cmd in
-      for|case|select) block_open ;;
-      done|fi|esac) block_close; group_stdin ;;
-      cd|pushd) change_dir ;;
+      for|case|select) block_open "$cmd" ;;
+      cd|pushd)
+        x=$DIRS
+        change_dir
+        # a cd that is the whole condition: where it succeeded, and where it did not
+        case $kw in if|elif) next_is then && if [ $neg = 0 ]; then CDYES=$DIRS CDNO=$x; else CDYES=$x CDNO=$DIRS; fi ;; esac ;;
+      exit)
+        [ -z "$wrap" ] && [ ${#args[@]} -le 1 ] && [ ${#W[@]} = 0 ] && next_is fi else elif || continue
+        # the branch ends here, unless the exit itself is conditional (`a || exit`)
+        case ${SP[si-1]}:${w[0]} in 1:*|*:then|*:else) DIRS= ;; esac ;;
+      bash|sh|zsh|dash|ksh|mksh|ash|yash|posh|source|.|eval) run_shell ;;
       *)
         g0=$GITCMDS d=$DIRS
         while [ -n "$d" ]; do
