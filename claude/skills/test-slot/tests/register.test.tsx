@@ -143,7 +143,7 @@ test('a free slot shows nothing, and no process runs while nothing changes', asy
   await ui.unmount()
 })
 
-test('done, and merged: freed at once, that test and no other', async ($, on) => {
+test('pressed, and merged: freed at once, that test and no other', async ($, on) => {
   const clock = mock.clock(on)
   const slot = world(on, [TEST])
   await $.session.start(START)
@@ -151,14 +151,14 @@ test('done, and merged: freed at once, that test and no other', async ($, on) =>
   slot.tests = [{ ...TEST, merged: true }] // merged since the last look
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  await ui.press({ key: `done ${TEST.id}` })
+  await ui.press({ key: `start ${TEST.id}` })
   expect(slot.runs).toContainEqual(['release', '--of', TEST.id])
   expect(slot.toasts).toEqual(["ext's test slot is free. Reload it to go back to origin/main."])
   expect(await ui.find({ type: 'Text', text: /test slot/ })).toBeUndefined()
   await ui.unmount()
 })
 
-test('done, not merged: asks first', async ($, on) => {
+test('pressed, not merged: asks first', async ($, on) => {
   const clock = mock.clock(on)
   const slot = world(on, [TEST])
   await $.session.start(START)
@@ -166,13 +166,13 @@ test('done, not merged: asks first', async ($, on) => {
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   const released = () => slot.runs.filter(([command]) => command === 'release').length
-  await ui.press({ key: `done ${TEST.id}` })
+  await ui.press({ key: `start ${TEST.id}` })
   expect(await ui.find({ type: 'Text', text: /Not seen in origin\/main/ })).toBeDefined()
   expect(released()).toBe(0)
   await ui.press({ key: `keep ${TEST.id}` })
   expect(await ui.find({ type: 'Text', text: /Not seen in origin\/main/ })).toBeUndefined()
   expect(released()).toBe(0)
-  await ui.press({ key: `done ${TEST.id}` })
+  await ui.press({ key: `start ${TEST.id}` })
   await ui.press({ key: `free ${TEST.id}` })
   expect(released()).toBe(1)
   await ui.unmount()
@@ -186,9 +186,9 @@ test('a slot that could not be freed says why, and the line stays', async ($, on
   await clock.settle()
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  await ui.press({ key: `done ${TEST.id}` })
+  await ui.press({ key: `start ${TEST.id}` })
   expect(slot.toasts).toEqual(['Not freed. test-slot: another put or release is running; try again'])
-  expect(await ui.find({ key: `done ${TEST.id}` })).toBeDefined()
+  expect(await ui.find({ key: `start ${TEST.id}` })).toBeDefined()
   await ui.unmount()
 })
 
@@ -213,10 +213,10 @@ test('a second press while it is being freed does nothing', async ($, on) => {
   await clock.settle()
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  const first = ui.press({ key: `done ${TEST.id}` })
-  const second = ui.press({ key: `done ${TEST.id}` }).catch(() => undefined) // the button may be gone
+  const first = ui.press({ key: `start ${TEST.id}` })
+  const second = ui.press({ key: `start ${TEST.id}` }).catch(() => undefined) // the button may be gone
   await clock.settle()
-  await ui.press({ key: 'done 2' })
+  await ui.press({ key: 'start 2' })
   finish()
   await Promise.all([first, second])
   expect(slot.runs.filter(([command]) => command === 'release')).toHaveLength(1)
@@ -232,7 +232,7 @@ test('only the end of a long failure is shown: the reason', async ($, on) => {
   await clock.settle()
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  await ui.press({ key: `done ${TEST.id}` })
-  expect(slot.toasts).toEqual(['Not freed. noise\nnoise\ntest-slot: the build failed'])
+  await ui.press({ key: `start ${TEST.id}` })
+  expect(slot.toasts).toEqual(['Not freed. noise noise test-slot: the build failed'])
   await ui.unmount()
 })

@@ -19,7 +19,7 @@ export type Test = {
   merged: boolean
 }
 
-/** The tests the user pressed Done on, by id: asked whether they mean it, or being freed. */
+/** The tests the user pressed Free slot on, by id: asked whether they mean it, or being freed. */
 export type Pressed = Record<string, 'ask' | 'free'>
 
 declare module 'claude-code' {

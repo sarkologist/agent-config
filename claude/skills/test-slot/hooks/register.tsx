@@ -94,8 +94,8 @@ const free = async ($: EngineInterface, test: Test) => {
   try {
     // It may build: as long as a process may take.
     const { exitCode, stderr } = await run($, ['release', '--of', test.id], test.repo, 600_000)
-    // The script's own reason comes last, after what a build printed.
-    if (exitCode !== 0) throw new Error(stderr.trim().split('\n').slice(-3).join('\n'))
+    // The script's own reason comes last, after what a build printed. A toast is one line.
+    if (exitCode !== 0) throw new Error(stderr.trim().split('\n').slice(-3).join(' ').slice(-500))
     $.ui.toast(`${test.name}'s test slot is free. Reload it to go back to ${test.base}.`, { timeoutMs: 10_000 })
   } catch (error) {
     $.ui.toast(`Not freed. ${why(error)}`, { timeoutMs: 10_000 })
@@ -105,7 +105,7 @@ const free = async ($: EngineInterface, test: Test) => {
   busy.delete(test.id)
 }
 
-const done = async ($: EngineInterface, test: Test) => {
+const start = async ($: EngineInterface, test: Test) => {
   if (busy.has(test.id)) return
   busy.add(test.id)
   const now = (await ask($).catch(() => [test])).find(({ id }) => id === test.id)
@@ -144,7 +144,7 @@ export const register: Register = on => {
                   </Text>
                 </Text>
                 {step === undefined && (
-                  <Button key={`done ${test.id}`} label="Done testing" onPress={() => done($, test)} />
+                  <Button key={`start ${test.id}`} label="Free slot" onPress={() => start($, test)} />
                 )}
                 {step === 'free' && <Text dimColor>Freeing…</Text>}
               </Box>
