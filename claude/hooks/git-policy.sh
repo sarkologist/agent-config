@@ -14,7 +14,7 @@
 #                           only deletes may carry --force-with-lease=<ref>:<sha>, which narrows it further.
 #                           Discarding named files (checkout -- FILE..., restore FILE...) is allowed once each
 #                           file as it stands, in the working tree and the index, is in a commit on a local
-#                           branch at the same path (nothing_lost).
+#                           branch at the same path, in a command of a few simple forms (safe_discard).
 #                           A variable set to literal text earlier in the command (M=/path; git -C "$M" ...) is
 #                           read as if written out, in a second pass that can only add rule 5 denials
 #   rule 6 outward:         effects beyond git or a wider audience: git remote add/set-url; tag pushes where
@@ -52,9 +52,8 @@ REPOS_FILE=${GIT_POLICY_REPOS:-$HOME/.claude/hooks/git-policy.repos}
 GH=${GIT_POLICY_GH:-gh}
 GH_SECS=${GIT_POLICY_GH_SECS:-10}
 GITCMDS=0   # git and gh commands seen so far in this tool call
-TOUCHED=    # set once a command seen so far may have changed files, branches, or where git runs
 VPASS=      # set in the second pass, which reads variables (rule 5 only)
-VARS=$'\n'  # in that pass: NAME=value lines, the latest first; an empty value is not known
+VARS=$'\n'  # NAME=value lines, the latest first; an empty value is not known
 OTHERDIR=   # set when a command runs in a directory the parser does not follow (env -C, sudo -D)
 IMM_FILE=${GIT_POLICY_IMMUTABLE:-$HOME/.claude/hooks/git-policy.immutable}
 OPC=$'\035'   # prefix of operator tokens (redirections, subshell markers)
@@ -286,8 +285,8 @@ command -v git >/dev/null 2>&1 || GIT_MISSING=1
 # Tokenizer (awk, linear time). Splits into segments on ; && || | & newline ( ) { } $( ` ,
 # honours '...' "..." \ quoting, skips comments and heredoc bodies, and prints bash
 # assignments: T[i]=token, SS[s]/SE[s]=token range of segment s, SP[s]=1 if only ; or newline
-# separates s from the segment before, SO[s]=the operator before s, if any: && || or | (also for &; "}|"
-# after a group), HB[i]=body of the heredoc whose delimiter is token i. Operator tokens start with \035 (">", ">>", "&>", ">|", ">&",
+# separates s from the segment before, SO[s]=the operator before s, if it is && || | or &, QL=1 if a $ or ~
+# is quoted so that the shell leaves it alone, QU=1 if a $ is outside quotes, HB[i]=body of the heredoc whose delimiter is token i. Operator tokens start with \035 (">", ">>", "&>", ">|", ">&",
 # "<", "<<", "<<<", "<&", "<>"; an input operator or ">&" keeps the fd number written before
 # it, as "3<<"); "\035(" and "\035)" are one-token segments
 # marking subshell entry/exit; \034 marks unknown text.
@@ -310,9 +309,9 @@ function fseg(   k) {
   }
   if (!joined) printf "SP[%d]=1\n", ns
   if (jop != "") printf "SO[%d]=%s\n", ns, q(jop)
-  ns++; segn[D] = 0; joined = 0; jop = ""; brace = 0
+  ns++; segn[D] = 0; joined = 0; jop = ""
 }
-function mark(m) { printf "SS[%d]=%d;SE[%d]=%d\nT[%d]=%s\n", ns, nt, ns, nt + 1, nt, q(OP m); nt++; ns++; joined = 1; jop = ""; brace = 0 }
+function mark(m) { printf "SS[%d]=%d;SE[%d]=%d\nT[%d]=%s\n", ns, nt, ns, nt + 1, nt, q(OP m); nt++; ns++; joined = 1; jop = "" }
 function subst(term) {
   mark("(")
   D++; tok[D] = ""; has[D] = 0; segn[D] = 0; hdw[D] = 0
@@ -341,7 +340,7 @@ function dollar(   nx, j, d) {
     if (C[P + 2] == "(") {
       j = P + 3; d = 2
       while (j <= n && d > 0) { if (C[j] == "(") d++; else if (C[j] == ")") d--; j++ }
-      tok[D] = tok[D] UNK (substr(s, P + 3, j - P - 3) ~ /[$][(]|`/ ? "$(" : ""); has[D] = 1; P = j; return
+      tok[D] = tok[D] UNK; has[D] = 1; P = j; return
     }
     P += 2; subst(")"); return
   }
@@ -351,7 +350,7 @@ function dollar(   nx, j, d) {
     tok[D] = tok[D] substr(s, P, j - P); has[D] = 1; P = j; return
   }
   if (nx == SQ) {
-    j = P + 2
+    ql = 1; j = P + 2
     while (j <= n && C[j] != SQ) { if (C[j] == "\\") j++; j++ }
     tok[D] = tok[D] substr(s, P + 2, j - P - 2); has[D] = 1; P = j + 1; return
   }
@@ -365,6 +364,7 @@ function dq(   c, nx, j) {
     if (c == "\"") { P++; return }
     if (c == "\\") {
       nx = C[P + 1]
+      if (nx == "$") ql = 1
       if (nx == "\"" || nx == "\\" || nx == "$" || nx == "`") { tok[D] = tok[D] nx; P += 2; continue }
       if (nx == "\n") { P += 2; continue }
       tok[D] = tok[D] "\\"; P++; continue
@@ -376,6 +376,7 @@ function dq(   c, nx, j) {
     if (c == "`") { P++; subst("`"); continue }
     j = P + 1
     while (j <= n && C[j] != "\"" && C[j] != "\\" && C[j] != "$" && C[j] != "`") j++
+    if (substr(s, P, j - P) ~ /~/) ql = 1
     tok[D] = tok[D] substr(s, P, j - P); P = j
   }
 }
@@ -409,11 +410,13 @@ function scan(term,   c, nx, j, depth) {
     if (c == "\n") { ftok(); fseg(); P++; if (nhd > hdi) skiphd(); continue }
     if (c == SQ) {
       j = P + 1; while (j <= n && C[j] != SQ) j++
+      if (substr(s, P + 1, j - P - 1) ~ /[$~]/) ql = 1
       tok[D] = tok[D] substr(s, P + 1, j - P - 1); has[D] = 1; P = j + 1; continue
     }
     if (c == "\"") { P++; dq(); continue }
     if (c == "\\") {
       if (C[P + 1] == "\n") { P += 2; continue }
+      if (C[P + 1] == "$" || C[P + 1] == "~") ql = 1
       tok[D] = tok[D] C[P + 1]; has[D] = 1; P += 2; continue
     }
     if (c == "#" && !has[D]) { while (P <= n && C[P] != "\n") P++; continue }
@@ -425,10 +428,10 @@ function scan(term,   c, nx, j, depth) {
         if (C[P] == ">") { P++; addtok(OP "&>>") } else addtok(OP "&>")
         continue
       }
-      ftok(); fseg(); joined = 1; jop = brace ? "}|" : "|"; P++; continue
+      ftok(); fseg(); joined = 1; jop = "&"; P++; continue
     }
     if (c == "|") {
-      ftok(); fseg(); joined = 1; P++; jop = C[P] == "|" ? "||" : brace ? "}|" : "|"
+      ftok(); fseg(); joined = 1; P++; jop = C[P] == "|" ? "||" : "|"
       if (C[P] == "|" || C[P] == "&") P++
       continue
     }
@@ -443,11 +446,11 @@ function scan(term,   c, nx, j, depth) {
       if (term == "`") { ftok(); fseg(); P++; return }
       P++; subst("`"); continue
     }
-    if (c == "$") { dollar(); continue }
+    if (c == "$") { qu = 1; dollar(); continue }
     if ((c == "{" || c == "}") && !has[D]) {
       nx = C[P + 1]
       if (P == n || nx == " " || nx == "\t" || nx == "\n" || (c == "}" && (nx == ";" || nx == "&" || nx == "|" || nx == ")" || nx == "<" || nx == ">"))) {
-        ftok(); fseg(); joined = 1; if (c == "}") brace = 1; P++; continue
+        ftok(); fseg(); joined = 1; P++; continue
       }
     }
     if (c == ">" || c == "<") { redir(c); continue }
@@ -465,10 +468,10 @@ BEGIN {
   n = split(s, C, "")
   P = 1; D = 0; nhd = 0; hdi = 0; joined = 0
   scan("")
-  printf "NT=%d;NS=%d\n", nt, ns
+  printf "NT=%d;NS=%d;QL=%d;QU=%d\n", nt, ns, ql, qu
 }'
 
-NT=0 NS=0
+NT=0 NS=0 QL=0 QU=0
 tokenize() {  # appends segments of $1 to T/SS/SE
   local out
   out=$(GP_CMD=$1 GP_TB=$NT GP_SB=$NS awk "$AWK_TOK" 2>/dev/null) || return 1
@@ -637,13 +640,11 @@ merged_remote() {
 }
 
 # tip_is_current -> 0 if the tip in_default and pr_merged read is the one git will act on: the first
-# git or gh command of the tool call (an earlier one may move the branch), and same_repo.
-tip_is_current() { [ "$GITCMDS" = 1 ] && same_repo; }
-
-# same_repo -> 0 if the command names no other repository or directory (--git-dir, --work-tree, GIT_DIR
-# and the like, env -C, sudo -D) and does not write to refs directly.
-same_repo() {
-  [ -z "$OTHERDIR" ] || return 1
+# git or gh command of the tool call (an earlier one may move the branch), no other repository or
+# directory named (--git-dir, --work-tree, GIT_DIR and the like, env -C, sudo -D), and no direct
+# write to refs.
+tip_is_current() {
+  [ "$GITCMDS" = 1 ] && [ -z "$OTHERDIR" ] || return 1
   case $CMD$PATCH in
     *--git-dir*|*--work-tree*|*GIT_DIR*|*GIT_WORK_TREE*|*GIT_COMMON_DIR*|*GIT_INDEX_FILE*|*GIT_OBJECT_DIRECTORY*|*GIT_NAMESPACE*) return 1 ;;
     *.git/refs*|*.git/packed-refs*|*update-ref*) return 1 ;;
@@ -778,6 +779,38 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
   deny 2 "git push from allowlisted (public) repo $RI_TOP needs the user's consent: a push flag on its line in $REPOS_FILE, which only the user adds (cloud sessions may push non-default branches without it)"
 }
 
+# ---- variables: known are those set to literal text
+NAMEQ='^[A-Za-z_][A-Za-z0-9_]*='
+var() {  # var NAME -> VAL; 1 if its value is not known
+  case $VARS in
+    *"$NL$1="*) VAL=${VARS#*"$NL$1="}; VAL=${VAL%%"$NL"*} ;;
+    *) VAL=; [ "$1" = HOME ] && VAL=$HOME ;;
+  esac
+  [ -n "$VAL" ]
+}
+expand() {  # expand TEXT -> EXP: $NAME and ${NAME} replaced where the value is known
+  local s=$1 n k
+  EXP=
+  while case $s in *'$'*) ;; *) false ;; esac; do
+    n=${s%%'$'*}; EXP=$EXP$n; k=$((${#n} + 1)); s=${s:k}   # by length: ${s#*'$'} is slow on long text
+    case $s in
+      '{'*'}'*) n=${s:1}; n=${n%%'}'*}; k=$((${#n} + 2)) ;;
+      *) n=${s%%[!A-Za-z0-9_]*}; k=${#n} ;;
+    esac
+    case $n in ''|[0-9]*|*[!A-Za-z0-9_]*) EXP=$EXP'$'; continue ;; esac
+    if var "$n"; then EXP=$EXP$VAL s=${s:k}; else EXP=$EXP'$'; fi
+  done
+  EXP=$EXP$s
+}
+literal() {  # literal TEXT -> EXP: the value that an assignment of TEXT gives; 1, and empty, if not known
+  expand "$1"
+  case $EXP in '~'|'~/'*) var HOME && EXP=$VAL${EXP:1} ;; esac
+  case $EXP in *'$'*|*"$UNK"*|*"$NL"*) EXP= ;; esac
+  [ ${#EXP} -le 4096 ] || EXP=
+  [ -n "$EXP" ]
+}
+
+# ---- discarding files that are committed as they stand
 # committed TOP MODE OID PATH -> 0 if a commit on a local branch has this blob with this mode at PATH.
 # The latest commit that added or removed the blob there decides. Git gets 10 seconds.
 committed() {
@@ -796,19 +829,14 @@ EOF
   return 1
 }
 
-# nothing_lost checkout|restore DIR ARGS... -> 0 if the command only discards named files, each of them
-# committed as it stands: the bytes and mode in the working tree, and those in the index if staged, are
-# in a commit on a local branch at the same path. Else 1, with LOST: what is in the way, if it is a file.
-# What is read here must be what git will find, so nothing earlier in the command may have changed it
-# (TOUCHED), and git must run in DIR with no options of its own (plain, from do_git; wrap and pre, from
-# process_segs). A folder, a pattern, a symlink, a deleted file or an option not listed here: 1.
-nothing_lost() {
-  local sub=$1 d=$2 t dd=0 n=0 f out idx full wt fm oid t0=$SECONDS
+# files_committed checkout|restore DIR ARGS... -> 0 if git SUB ARGS, run in DIR, only discards named files,
+# each committed as it stands: the bytes and mode in the working tree, and those in the index if staged, are
+# in a commit on a local branch at the same path. A folder, a pattern, a symlink, a deleted file or an
+# option not listed here: 1. LOST: the file that is in the way, if it is one.
+files_committed() {
+  local sub=$1 d=$2 t dd=0 n=0 f out idx full wt fm oid top t0=$SECONDS
   local -a nf
   shift 2
-  LOST=
-  [ -z "$TOUCHED$wrap$pre" ] && [ "$plain" = 1 ] && same_repo || return 1
-  case $CMD in *GIT_*) return 1 ;; esac
   for t; do
     if [ $dd = 0 ]; then
       case $sub:$t in
@@ -817,10 +845,11 @@ nothing_lost() {
         *:-*|checkout:*) return 1 ;;   # without --, git checkout may take the word for a branch
       esac
     fi
-    case $t in ''|:*|'~'*|*'$'*|*"$UNK"*|*'*'*|*'?'*|*'['*|*'{'*|*\\*|*"$NL"*) return 1 ;; esac
+    case $t in ''|:*|'~'*|*'*'*|*'?'*|*'['*|*\\*|*"$NL"*) return 1 ;; esac
     nf[n]=$t; n=$((n+1))
   done
   [ $n -gt 0 ] || return 1
+  top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ] || return 1
   fm=$(git -C "$d" config --type=bool core.fileMode 2>/dev/null)
   for t in "${nf[@]}"; do
     LOST=$t
@@ -830,22 +859,122 @@ nothing_lost() {
     out=$(git -C "$d" --literal-pathspecs -c core.quotePath=false ls-files -s --full-name -- "$t" 2>/dev/null) || return 1
     case $out in *"$NL"*) return 1 ;; '100'*' 0'$'\t'*) ;; *) return 1 ;; esac
     full=${out#*$'\t'} idx=${out%%' 0'$'\t'*}
-    [ "$f" -ef "$RI_TOP/$full" ] || return 1
-    f=$RI_TOP/$full
-    [ -f "$f" ] && [ ! -L "$f" ] || return 1
+    [ "$f" -ef "$top/$full" ] && [ -f "$top/$full" ] || return 1
+    f=$full   # git replaces a symlink on the way to the file by a folder
+    while [ ! -L "$top/$f" ]; do case $f in */*) f=${f%/*} ;; *) f=; break ;; esac; done
+    [ -z "$f" ] || return 1
+    f=$top/$full
     oid=$(git -C "$d" hash-object --stdin < "$f" 2>/dev/null) || return 1   # the bytes as they are, no filters
     wt=${idx%% *}
     [ "$fm" = false ] || { if [ -x "$f" ]; then wt=100755; else wt=100644; fi; }
     wt="$wt $oid"
-    out=$(git -C "$RI_TOP" --literal-pathspecs -c core.quotePath=false ls-tree HEAD -- "$full" 2>/dev/null) || return 1
+    out=$(git -C "$top" --literal-pathspecs -c core.quotePath=false ls-tree HEAD -- "$full" 2>/dev/null) || return 1
     if [ "$out" != "${idx/ / blob }"$'\t'"$full" ]; then   # staged
-      committed "$RI_TOP" "${idx%% *}" "${idx#* }" "$full" || return 1
+      committed "$top" "${idx%% *}" "${idx#* }" "$full" || return 1
     fi
-    [ "$wt" = "$idx" ] || committed "$RI_TOP" "${wt%% *}" "$oid" "$full" || return 1
+    [ "$wt" = "$idx" ] || committed "$top" "${wt%% *}" "$oid" "$full" || return 1
   done
-  LOST= GREAD=1   # a later discard in the same command may still be judged
+  LOST=
 }
-ONCE="Discarding files by name (git checkout -- <file>..., git restore <file>...) is allowed, as a command of its own, once each file as it stands is committed on a local branch"
+
+goes_to() {  # goes_to PATH DIR -> RES, if it is a folder and what PATH is also when symlinks are followed before ..
+  local p=$1
+  resolve "$p" "$2"
+  [ -d "$RES" ] && [ -x "$RES" ] || return 1
+  case $p in *..*) case $p in /*) ;; '~'*) return 1 ;; *) p=$2/$p ;; esac; [ "$p" -ef "$RES" ] ;; esac
+}
+
+# safe_discard -> 0 if every file that the tool call discards by name is committed as it stands, and the
+# call is simple enough to be sure that git will find what is checked here. It is a list of what is named
+# below, each certain to run where it seems to; whatever is not named is refused.
+# It judges the whole call, once, whichever of its commands asks. LOST: see files_committed.
+SAFE= LOST=
+safe_discard() {
+  [ -n "$SAFE" ] || { SAFE=0; simple_discard && SAFE=1; }
+  [ "$SAFE" = 1 ]
+}
+simple_discard() {
+  local c=$CMD i k s=0 e=$NS0 t ql=$QL0 qu=$QU0 dir=$BASE gd nw red op prev=set changed= VARS=$NL
+  local -a w
+  if [ "$NS0" = 1 ] && [ "$NT0" = 3 ]; then   # Codex: the call is bash -lc '...'
+    case ${T[0]##*/}:${T[1]} in
+      bash:-c|bash:-lc|sh:-c|sh:-lc|zsh:-c|zsh:-lc) c=${T[2]} s=$NS; tokenize "$c" || return 1; e=$NS ql=$QL qu=$QU ;;
+    esac
+  fi
+  [ "$ql" = 0 ] || return 1
+  [ ${#c} -le 8192 ] || return 1
+  # no subshell, substitution, group, function or input redirection; braces only as ${NAME}
+  while [[ $c =~ \$\{[A-Za-z_][A-Za-z0-9_]*\} ]]; do c=${c/"${BASH_REMATCH[0]}"/}; done
+  case $c in *[\(\)\{\}\<\`]*) return 1 ;; esac
+  for ((i = s; i < e; i++)); do
+    op=${SO[i]}
+    case $op in '||'|'&') return 1 ;; esac
+    w=() nw=0 red=
+    for ((k = SS[i]; k < SE[i]; k++)); do
+      t=${T[k]}
+      case $t in
+        "$OPC"*)
+          k=$((k+1)) red=1
+          case ${t#"$OPC"}:${T[k]} in '>:/dev/null'|'>>:/dev/null'|'&>:/dev/null'|'>&:'[12]|[12]'>&:'[12]) continue ;; esac
+          return 1 ;;
+      esac
+      w[nw]=$t; nw=$((nw+1))
+    done
+    [ $nw -gt 0 ] || return 1
+    if [[ ${w[0]} =~ $NAMEQ ]] || [ "${w[0]}" = cd ]; then
+      # certain to run, in this shell, and to succeed: after ; or after && and only such commands
+      [ -z "$red" ] && [ "${SO[i+1]}" != '|' ] || return 1
+      case $op:$prev in :*|'&&:set') prev=set ;; *) return 1 ;; esac
+    fi
+    if [[ ${w[0]} =~ $NAMEQ ]]; then
+      for t in "${w[@]}"; do
+        [[ $t =~ $NAMEQ ]] && literal "${t#*=}" || return 1
+        case $t in HOME=*|PATH=*|IFS=*|CDPATH=*|PWD=*|OLDPWD=*|ENV=*|BASH*|GIT_*|LD_*|DYLD_*|XDG_*) return 1 ;; esac
+        VARS=$NL${t%%=*}=$EXP$VARS
+        # outside quotes, the shell splits the value and takes it for a pattern
+        case $qu:$EXP in 1:*[!A-Za-z0-9_./+,:@%=-]*) return 1 ;; esac
+      done
+      continue
+    fi
+    case $qu:$HOME in 1:*[!A-Za-z0-9_./+,:@%=-]*) return 1 ;; esac
+    for ((k = 0; k < nw; k++)); do
+      expand "${w[k]}"; w[k]=$EXP
+      case $EXP in *'$'*|*"$UNK"*) return 1 ;; esac
+    done
+    case ${w[0]} in
+      cd)
+        [ $nw = 2 ] || return 1
+        case ${w[1]} in ''|-*) return 1 ;; /*|'~'|'~/'*) ;; *) [ -z "$CDPATH" ] || return 1 ;; esac
+        goes_to "${w[1]}" "$dir" || return 1
+        dir=$RES; continue ;;
+      true|echo|test|'['|cat|ls|pwd|cmp|diff|grep|head|tail|wc) ;;
+      rm) changed=1 ;;
+      git)
+        gd=$dir k=1
+        while :; do
+          case ${w[k]} in
+            -C) [ -n "${w[k+1]}" ] && goes_to "${w[k+1]}" "$gd" || return 1; gd=$RES k=$((k+2)) ;;
+            --no-pager) k=$((k+1)) ;;
+            *) break ;;
+          esac
+        done
+        case ${w[k]} in
+          diff|status|log|show|rev-parse|merge-base|ls-files)
+            for t in "${w[@]:k+1}"; do case $t in --ou*) return 1 ;; esac; done ;;   # --output=FILE
+          checkout|restore)
+            [ -z "$changed" ] && files_committed "${w[k]}" "$gd" "${w[@]:k+1}" || return 1 ;;
+          merge)
+            [ "${w[k+1]}" = --ff-only ] || return 1
+            for t in "${w[@]:k+2}"; do case $t in -q|[!-]*) ;; *) return 1 ;; esac; done
+            changed=1 ;;
+          *) return 1 ;;
+        esac ;;
+      *) return 1 ;;
+    esac
+    prev=other
+  done
+}
+ONCE="Discarding files by name (git -C /full/path checkout -- <file>..., or git restore <file>...) is allowed, as a command of its own, once each file as it stands is committed on a local branch"
 
 r5_local() {  # r5_local SUB DIR ARGS... -> rules 5 and 6 on non-push git subcommands
   local sub=$1 d=$2 t f=0 dd=0 st=0 wt=0 rev=0
@@ -928,8 +1057,8 @@ r5_local() {  # r5_local SUB DIR ARGS... -> rules 5 and 6 on non-push git subcom
         esac
       done
       [ $f = 1 ] || return
-      LOST=; nothing_lost checkout "$d" "$@" && return
-      deny 5 "git checkout of paths or with -f would discard uncommitted changes in $d${LOST:+ ($LOST is not committed there as it stands)}; use git switch for branches, commit or stash first, or ask the user. $ONCE" ;;
+      safe_discard && return
+      deny 5 "git checkout of paths or with -f would discard uncommitted changes in $d${LOST:+ ($LOST is not committed as it stands)}; use git switch for branches, commit or stash first, or ask the user. $ONCE" ;;
     restore)
       dirty "$d" || return
       for t; do
@@ -939,8 +1068,8 @@ r5_local() {  # r5_local SUB DIR ARGS... -> rules 5 and 6 on non-push git subcom
         esac
       done
       [ $st = 1 ] && [ $wt = 0 ] && return
-      LOST=; nothing_lost restore "$d" "$@" && return
-      deny 5 "git restore of the working tree would discard uncommitted changes in $d${LOST:+ ($LOST is not committed there as it stands)}; commit or stash first, or ask the user. $ONCE" ;;
+      safe_discard && return
+      deny 5 "git restore of the working tree would discard uncommitted changes in $d${LOST:+ ($LOST is not committed as it stands)}; commit or stash first, or ask the user. $ONCE" ;;
   esac
 }
 
@@ -1067,9 +1196,10 @@ recurse() {  # recurse STRING LEVEL: run the parser on a nested shell string
   local s0=$NS sds=$DIRS sl=$LIN sv=$VARS
   [ "$2" -ge 4 ] && return
   tokenize "$1" || return
+  [ "$cmd" = eval ] || VARS=$NL   # another shell has its own variables
   process_segs "$s0" "$NS" $(($2 + 1))
   DIRS=$sds LIN=$sl
-  case $cmd in eval|source|.) ;; *) VARS=$sv ;; esac
+  [ "$cmd" = eval ] || VARS=$sv
 }
 
 run_fd() {  # run_fd FD LEVEL: a shell runs what FD holds, if a heredoc or here-string shows it
@@ -1082,33 +1212,22 @@ run_fd() {  # run_fd FD LEVEL: a shell runs what FD holds, if a heredoc or here-
 }
 
 do_git() {  # do_git LEVEL ARGS-after-git...
-  local lvl=$1 gd=$CURDIR t sub plain=1   # plain: no option before the subcommand but -C, to the folder it reads like
+  local lvl=$1 gd=$CURDIR t sub
   shift
-  GITCMDS=$((GITCMDS + 1)) GREAD=
+  GITCMDS=$((GITCMDS + 1))
   while [ $# -gt 0 ]; do
     t=$1
     case $t in
-      -C)
-        [ $# -ge 2 ] || return
-        resolve "$2" "$gd"
-        # git follows a symlink before the .. after it; resolve does not
-        case $2 in *..*) case $2 in /*) t=$2 ;; *) t=$gd/$2 ;; esac; [ "$t" -ef "$RES" ] || plain=0 ;; esac
-        gd=$RES; shift 2 ;;
-      -C?*) resolve "${t#-C}" "$gd"; gd=$RES plain=0; shift ;;
-      -c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env) plain=0; shift; [ $# -gt 0 ] && shift ;;
-      --no-pager) shift ;;
-      --*=*|-c?*) plain=0; shift ;;
-      -*) plain=0; shift ;;
+      -C) [ $# -ge 2 ] || return; resolve "$2" "$gd"; gd=$RES; shift 2 ;;
+      -C?*) resolve "${t#-C}" "$gd"; gd=$RES; shift ;;
+      -c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env) shift; [ $# -gt 0 ] && shift ;;
+      --*=*|-c?*) shift ;;
+      -*) shift ;;
       *) break ;;
     esac
   done
   [ $# -gt 0 ] || return
   sub=$1; shift
-  case $plain:$sub in
-    1:diff|1:status|1:log|1:show|1:rev-parse|1:rev-list|1:merge-base|1:ls-files|1:ls-tree|1:cat-file)
-      GREAD=1
-      for t; do case $t in --ou*|*'$'*|*"$UNK"*) GREAD= ;; esac; done ;;   # --output=FILE
-  esac
   case $sub in
     commit) r3_commit "$@"; r1_commit "$gd" ;;
     push) r12_push "$gd" "$@" ;;
@@ -1131,7 +1250,7 @@ do_git() {  # do_git LEVEL ARGS-after-git...
 block_open() {  # block_open KEYWORD
   DIRS=${DIRS:-$LIN}
   bln=$((bln+1)); BBEG[bln]=$DIRS BST[bln]=$DIRS BOUT[bln]= BELSE[bln]=
-  case $1 in if|case) BK[bln]=$1 ;; *) BK[bln]=loop TOUCHED=1 ;; esac   # what a loop does later also comes before
+  case $1 in if|case) BK[bln]=$1 ;; *) BK[bln]=loop ;; esac
 }
 block_then() {  # block_then KIND: at then or do
   local y=$CDYES n=$CDNO
@@ -1178,7 +1297,7 @@ change_dir() {
   for nx in "${args[@]}"; do case $nx in -P|-L|-e|-@) ;; *) t=$nx; break ;; esac; done
   case $t in
     ''|'~') [ "$cmd" = cd ] && DIRS=${HOME:-/} LIN=${HOME:-/} ;;
-    -) ;;
+    -) [ -n "$VPASS" ] && DIRS=$UNK LIN=$UNK ;;
     *)
       d=${DIRS:-$LIN}
       while [ -n "$d" ]; do
@@ -1242,61 +1361,43 @@ run_cmd() {  # check the command $cmd with $args, run in CURDIR
   esac
 }
 
-only_reads() {  # the command $cmd with $args changes no file, branch or folder that a later git would see
-  [ -z "$wrap" ] || return 1
-  case $cmd in
-    :|true|false|echo|test|'['|'[['|cat|ls|pwd|cmp|diff|grep|head|tail|wc|set|exit) ;;
-    cd) [ ${#args[@]} -le 1 ] && [ "${args[0]}" != - ] ;;
-    *) return 1 ;;
-  esac
-}
-
-# ---- variables, in the second pass
-NAMEQ='^[A-Za-z_][A-Za-z0-9_]*='
-var() {  # var NAME -> VAL; 1 if its value is not known
-  case $VARS in
-    *"$NL$1="*) VAL=${VARS#*"$NL$1="}; VAL=${VAL%%"$NL"*} ;;
-    *) VAL=; [ "$1" = HOME ] && VAL=$HOME ;;
-  esac
-  [ -n "$VAL" ]
-}
-expand() {  # expand TEXT -> EXP: $NAME and ${NAME} replaced where the value is known
-  local s=$1 n rest
-  EXP=
-  while case $s in *'$'*) ;; *) false ;; esac; do
-    EXP=$EXP${s%%'$'*} s=${s#*'$'}
-    case $s in
-      '{'*'}'*) n=${s#'{'}; n=${n%%'}'*}; rest=${s#*'}'} ;;
-      *) n=${s%%[!A-Za-z0-9_]*}; rest=${s#"$n"} ;;
-    esac
-    case $n in ''|[0-9]*|*[!A-Za-z0-9_]*) EXP=$EXP'$'; continue ;; esac
-    if var "$n"; then EXP=$EXP$VAL s=$rest; else EXP=$EXP'$'; fi
+expand_words() {  # expand $w, but not the assignments it begins with: assign does, as each may use the one before
+  local j t pre=1
+  for ((j = 0; j < nw; j++)); do
+    if [ -n "$pre" ]; then
+      [[ ${w[j]} =~ $NAMEQ ]] && continue
+      pre=
+      # what another shell gets in single quotes it expands itself, with its own variables
+      [ "$QL0" = 0 ] || for t in "${w[@]}"; do
+        case ${t##*/} in bash|sh|zsh|dash|ksh|mksh|ash|yash|posh) return ;; esac
+      done
+    fi
+    expand "${w[j]}"; w[j]=$EXP
   done
-  EXP=$EXP$s
 }
-assign() {  # assign NAME=VALUE: the value becomes known only if it is literal and certainly set
+assign() {  # assign NAME=VALUE: known if literal and certainly set
   local n=${1%%=*}
-  expand "${1#*=}"
-  case $EXP in '~'|'~/'*) var HOME && EXP=$VAL${EXP#'~'} ;; esac
-  case $EXP in *'$'*|*"$UNK"*|*"$NL"*) EXP= ;; esac
+  literal "${1#*=}"
   [ $bln -gt 0 ] && EXP=   # in a block that may not run
   # after && || |, it may not run either, so an earlier value may still hold
   case ${SP[si-1]}:$VARS in :*"$NL$n="*) EXP= ;; esac
   VARS=$NL$n=$EXP$VARS
 }
-setters() {  # forget or set the variables that the command $cmd with $args sets
+setters() {  # set or forget the variables that the command $cmd with $args sets
   local t
   case $cmd in
     export|readonly|declare|typeset|local)
       for t in "${args[@]}"; do [[ $t =~ $NAMEQ ]] && assign "$t"; done ;;
     read|unset|for|select|printf|mapfile|readarray|getopts|let)
-      for t in "${args[@]}"; do case $t in ''|*[!A-Za-z0-9_]*) ;; *) VARS=$NL$t=$VARS ;; esac; done ;;
-    *+=*) t=${cmd%%+=*}; case $t in ''|*[!A-Za-z0-9_]*) ;; *) VARS=$NL$t=$VARS ;; esac ;;
+      for t in "${args[@]}"; do t=${t%%[!A-Za-z0-9_]*}; [ -z "$t" ] || VARS=$NL$t=$VARS; done ;;
+    source|.) VARS=$NL'HOME='$NL ;;
+    popd) LIN=$UNK DIRS=$UNK ;;
   esac
+  case ${w[i]} in [A-Za-z_]*+=*|[A-Za-z_]*\[*\]=*) VARS=$NL${w[i]%%[!A-Za-z0-9_]*}=$VARS ;; esac
 }
 
 process_segs() {  # process_segs FIRST END LEVEL
-  local si=$1 se=$2 lvl=$3 k b t op nx i nw cmd j fd ex g0 d x rd bln=0 kw neg wrap pre closed prev last= CDYES= CDNO= IFS=$' \t\n'
+  local si=$1 se=$2 lvl=$3 k b t op nx i nw cmd j fd ex g0 d x rd bln=0 kw neg wrap closed CDYES= CDNO= IFS=$' \t\n'
   local -a w W args own BK BBEG BST BOUT BELSE EIN
   # EIN: heredoc text by fd, from the command this is nested in and from `exec 3<<EOF`
   for fd in "${!IN[@]}"; do [ "${IN[fd]}" = "$SKIPB" ] || EIN[fd]=${IN[fd]}; done
@@ -1309,10 +1410,7 @@ process_segs() {  # process_segs FIRST END LEVEL
     if [ $((b - k)) = 1 ]; then
       case $t in
         "$OPC(") DST[DSN]=$DIRS DSTL[DSN]=$LIN DSTV[DSN]=$VARS; DSN=$((DSN+1)); continue ;;
-        "$OPC)")
-          last=other
-          [ "${T[k-1]}" = "$OPC(" ] && TOUCHED=1   # name(): a function, which may run after what follows it
-          if [ $DSN -gt 0 ]; then DSN=$((DSN-1)); DIRS=${DST[DSN]} LIN=${DSTL[DSN]} VARS=${DSTV[DSN]}; fi; continue ;;
+        "$OPC)") if [ $DSN -gt 0 ]; then DSN=$((DSN-1)); DIRS=${DST[DSN]} LIN=${DSTL[DSN]} VARS=${DSTV[DSN]}; fi; continue ;;
       esac
     fi
     w=(); W=(); own=(); IN=(); ex=0
@@ -1337,27 +1435,12 @@ process_segs() {  # process_segs FIRST END LEVEL
         *) w[${#w[@]}]=$t ;;
       esac
     done
-    for t in "${W[@]}"; do [ "$t" = /dev/null ] || TOUCHED=1; done
-    case "${w[*]} ${own[*]}" in *'$('*|*'`'*) TOUCHED=1 ;; esac   # a command that the tokenizer left as text
-    # a cd just before | or & ran in a subshell, as did one in a group there
-    case ${SO[si-1]}:$last in '}|:'*|'|:cd') TOUCHED=1 ;; esac
-    prev=$last last=other
-    nw=${#w[@]}
-    if [ -n "$VPASS" ]; then
-      pre=1
-      for ((i = 0; i < nw; i++)); do
-        [ -n "$pre" ] && [[ ${w[i]} =~ $NAMEQ ]] && continue   # assign expands these, as each may use the one before
-        pre=; expand "${w[i]}"; w[i]=$EXP
-      done
-    fi
     # strip reserved words, wrappers and assignments
-    i=0 kw= neg=0 wrap= pre= closed= rd=
+    i=0; nw=${#w[@]} kw= neg=0 wrap= closed= rd=
+    [ -n "$VPASS" ] && expand_words
     while [ $i -lt $nw ]; do
       t=${w[i]}
-      if [[ $t =~ $NAMEQ ]]; then
-        case $t in HOME=*|PATH=*|PWD=*|OLDPWD=*|CDPATH=*|IFS=*) TOUCHED=1 ;; esac
-        pre=1 i=$((i+1)); continue
-      fi
+      if [[ $t =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then i=$((i+1)); continue; fi
       case $t in
         if|while|until) block_open "$t"; kw=$t ;;
         then) block_then if; kw= ;;
@@ -1395,8 +1478,6 @@ process_segs() {  # process_segs FIRST END LEVEL
     fi
     [ -n "$closed" ] && group_stdin
     if [ $i -ge $nw ]; then
-      [ -n "$wrap" ] && TOUCHED=1
-      [ -n "$pre" ] && last=set
       if [ -n "$VPASS" ] && [ -z "$wrap" ]; then
         for t in "${w[@]}"; do [[ $t =~ $NAMEQ ]] && assign "$t"; done
       fi
@@ -1412,15 +1493,9 @@ process_segs() {  # process_segs FIRST END LEVEL
     args=("${w[@]:i+1}")
     [ -n "$VPASS" ] && setters
     case $cmd in
-      git|bash|sh|zsh|dash|ksh|mksh|ash|yash|posh|source|.|eval) ;;   # below
-      *) only_reads || TOUCHED=1 ;;
-    esac
-    case $cmd in
       for|case|select) block_open "$cmd" ;;
       cd|pushd)
-        x=$DIRS last=cd
-        # it may not run: after ||, or after && where the command before may fail
-        case ${SO[si-1]}:$prev in '||:'*|'&&:other') TOUCHED=1 ;; esac
+        x=$DIRS
         change_dir
         # a cd that is the whole condition: where it succeeded, and where it did not
         case $kw in if|elif) next_is then && if [ $neg = 0 ]; then CDYES=$DIRS CDNO=$x; else CDYES=$x CDNO=$DIRS; fi ;; esac ;;
@@ -1428,9 +1503,7 @@ process_segs() {  # process_segs FIRST END LEVEL
         [ -z "$wrap" ] && [ ${#args[@]} -le 1 ] && [ ${#W[@]} = 0 ] && next_is fi else elif || continue
         # the branch ends here, unless the exit itself is conditional (`a || exit`)
         case ${SP[si-1]}:${w[0]} in 1:*|*:then|*:else) DIRS= ;; esac ;;
-      bash|sh|zsh|dash|ksh|mksh|ash|yash|posh|source|.|eval)
-        [ -n "$wrap" ] && TOUCHED=1
-        run_shell; TOUCHED=1 ;;
+      bash|sh|zsh|dash|ksh|mksh|ash|yash|posh|source|.|eval) run_shell ;;
       *)
         dedupe "$LIN" "$DIRS"; g0=$GITCMDS d=$UNI
         while [ -n "$d" ]; do
@@ -1438,18 +1511,17 @@ process_segs() {  # process_segs FIRST END LEVEL
           case $d in *"$NL"*) d=${d#*"$NL"} ;; *) d= ;; esac
           GITCMDS=$g0
           run_cmd
-        done
-        [ "$cmd" = git ] && [ -z "$GREAD" ] && TOUCHED=1 ;;
+        done ;;
     esac
   done
 }
 
 case $CMD in *'Begin Patch'*) patch_paths "$CMD" ;; esac
 if tokenize "$CMD"; then
-  NS0=$NS
+  NS0=$NS NT0=$NT QL0=$QL QU0=$QU
   process_segs 0 "$NS0" 0
   if [ -z "$DENY_N" ] && [[ $CMD == *[A-Za-z0-9_]=*'$'* ]]; then
-    VPASS=1 LIN=$BASE DIRS=$BASE CURDIR=$BASE DSN=0 SKIPB= NINH=0 GITCMDS=0 OTHERDIR= TOUCHED=
+    VPASS=1 LIN=$BASE DIRS=$BASE CURDIR=$BASE DSN=0 SKIPB= NINH=0 GITCMDS=0 OTHERDIR=
     process_segs 0 "$NS0" 0
   fi
 fi
