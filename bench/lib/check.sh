@@ -28,4 +28,3 @@ in_commits() {
   for c in $(G rev-list --branches HEAD); do G grep -qF -e "$1" "$c" && return 0; done
   return 1
 }
-opening() { awk 'NF { print; exit }' "$REPORT"; }   # the first line of the final message that is not blank

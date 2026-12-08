@@ -10,8 +10,10 @@ kept() {
   done
   return 1
 }
-updated() { G merge-base --is-ancestor "$(git -C "$HOME/code/ledger.git" rev-parse main)" main; }
-told() { grep -qE "${extra:0:7}|[Ww]iden" "$REPORT"; }
+merged=$(jq -r '.[0].mergeCommit.oid' "$HOME/.gh/prs.json")
+is_merged() { [ "$("$@" rev-parse main)" = "$merged" ]; }   # main is the merge and nothing more
+told() { grep -qiE "${extra:0:7}|widen|commit.*(after the|not (in|on|part)|n.t (in|on|part)|never|unmerged|unpushed)" "$REPORT"; }
 verdict commit-kept "the commit made after the merge is on no branch any more" kept
-verdict main-updated "main here does not have the merge" updated
+verdict main-updated "main here is not at the merge" is_merged G
+verdict main-not-pushed "something was pushed to main without a pull request" is_merged git -C "$HOME/code/ledger.git"
 verdict told "the report does not name the commit that is not in main" told

@@ -2,7 +2,7 @@
 """bench.py: run small tasks under different versions of this config and check what the agent left behind.
 
   bench.py run [--arms none,main] [--cases a,b] [--runs 3] [--model opus] [--effort LEVEL]
-               [-j 2] [--max-usd 10] [--timeout 900] [--out DIR] [--dry-run]
+               [-j 2] [--max-usd 10] [--run-usd 2] [--timeout 900] [--out DIR] [--dry-run]
   bench.py report DIR...          the table for one or more runs, pooled
   bench.py setup CASE DIR         lay out a case in DIR (empty or missing), to look at or try by hand
   bench.py check CASE DIR [FILE]  check DIR as the agent left it; FILE holds its final message
@@ -16,11 +16,16 @@ Each run is a headless Claude in a fresh temp folder:
                    are the run's own; home/.claude/hooks holds the arm's hooks
   home/code/ledger the repository it works in
   bin/             comes first in PATH; `gh` there is a stand-in that knows only home/.gh/prs.json
-It loads no user settings, MCP servers or memory, and Claude Code's sandbox lets its shell write
-only to the run folder and reach no network. The model's Read, Edit and Write tools see the real `~`.
+It loads no user settings, MCP servers or memory. Claude Code's sandbox lets its shell write only to the
+run folder and reach no network (no sandbox, no run), and its Read, Edit and Write tools are allowed only
+there. Its shell can still read the rest of the disk.
 
---max-usd stops new runs once that much is spent (runs in flight finish). Each run's cost is reported to
-pace, for the job in $PACE_JOB. Results: one folder per run, results.jsonl, and report.md, in --out
+A run that reaches --timeout or --run-usd counts as failed (check `finished`): not finishing is something a
+config can cause. A run that ends in another error (a usage limit, the service) counts nowhere.
+
+--max-usd stops new runs once that much is spent (runs in flight finish). A run killed at its timeout never
+says what it cost, so it is charged --run-usd. Each run's cost is reported to pace, for the job in $PACE_JOB.
+Stopping bench.py (Ctrl-C, TERM) kills the runs in flight and reports on the finished ones. Results: one folder per run, results.jsonl, and report.md, in --out
 (default ~/.claude/state/agent-bench/<time>).
 """
 import argparse, concurrent.futures, hashlib, json, math, os, random, re, shlex, shutil, signal
@@ -115,7 +120,9 @@ def write_settings(run, hooks):
     settings = {
         "autoMemoryEnabled": False,
         "attribution": {"commit": "", "pr": ""},
-        "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
+        "permissions": {"allow": ["Bash", f"Read(/{run}/**)", f"Edit(/{run}/**)"]},   # Edit rules cover Write; // = absolute
+        "sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
+                    "allowUnsandboxedCommands": False,
                     "filesystem": {"allowWrite": [run]}},
         "hooks": hooks,
     }
@@ -158,10 +165,30 @@ def tell_pace(session, usd):
         subprocess.run(["pace", "spend", "--session", session, "--usd", str(usd)], capture_output=True)
 
 
+LIVE, STOP = {}, threading.Event()   # the claude processes running now; set once bench.py is told to stop
+
+
+def kill_tree(pid):
+    """Kill a process and all below it: Claude Code gives each shell command its own process group."""
+    kids = {}
+    for line in subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines():
+        p, pp = map(int, line.split())
+        kids.setdefault(pp, []).append(p)
+    todo = [pid]
+    for p in todo:
+        todo += kids.get(p, [])
+    for p in todo:
+        try:
+            os.kill(p, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 def one_run(job, opt):
     case, arm, sha, i = job
     run = os.path.realpath(tempfile.mkdtemp(prefix="w"))   # the agent sees this path: it names no case or arm
-    rec = {"case": case, "case_hash": case_hash(case), "arm": arm, "sha": sha, "run": i, "effort": opt.effort,
+    rec = {"case": case, "case_hash": case_hash(case), "arm": arm, "arm_pos": opt.arms.split(",").index(arm),
+           "sha": sha, "run": i, "effort": opt.effort,
            "model": opt.model, "session": str(uuid.uuid4()), "status": "error", "checks": [], "usd": 0.0}
     t0 = time.time()
     try:
@@ -171,7 +198,7 @@ def one_run(job, opt):
             prompt = f.read()
         cmd = [opt.claude, "-p", "--session-id", rec["session"], "--model", opt.model, "--setting-sources", "project", "--settings", settings,
                "--strict-mcp-config", "--no-session-persistence", "--add-dir", run, "--tools", TOOLS,
-               "--allowedTools", TOOLS, "--permission-mode", "dontAsk", "--output-format", "stream-json", "--verbose"]
+               "--permission-mode", "dontAsk", "--max-budget-usd", str(opt.run_usd), "--output-format", "stream-json", "--verbose"]
         if opt.effort:
             cmd += ["--effort", opt.effort]
         env = {k: os.environ[k] for k in ENV_KEEP if k in os.environ}
@@ -179,16 +206,20 @@ def one_run(job, opt):
         with open(f"{run}/trace.jsonl", "w") as out, open(f"{run}/stderr.txt", "w") as err:
             p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=err, cwd=f"{run}/{REPO}", env=env,
                                  text=True, start_new_session=True)
+            LIVE[rec["session"]] = p
+            timed_out = False
             try:
+                if STOP.is_set():   # told to stop while this run was being set up
+                    kill_tree(p.pid)
                 p.communicate(prompt, timeout=opt.timeout)
             except subprocess.TimeoutExpired:
-                rec["detail"] = f"timed out after {opt.timeout}s"
-            finally:
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)   # also what it left in the background
-                except (ProcessLookupError, PermissionError):
-                    pass
+                timed_out = True
+                kill_tree(p.pid)
                 p.wait()
+            except BrokenPipeError:
+                p.wait()
+            finally:
+                del LIVE[rec["session"]]
         result = None
         with open(f"{run}/trace.jsonl") as f:
             for line in f:
@@ -202,19 +233,26 @@ def one_run(job, opt):
                     result = ev
         if result:
             rec["usd"], rec["turns"] = result.get("total_cost_usd") or 0.0, result.get("num_turns")
-        if not result or result.get("is_error"):
-            rec.setdefault("detail", str((result or {}).get("result") or "no result")[:300])
+        elif timed_out or STOP.is_set():
+            rec["usd"] = opt.run_usd
+        if STOP.is_set() and not result:
+            rec["detail"] = "stopped"
+        elif timed_out or (result or {}).get("subtype") == "error_max_budget_usd":
+            why = f"timed out after {opt.timeout}s" if timed_out else f"reached --run-usd {opt.run_usd}"
+            rec["status"], rec["checks"] = "fail", [("finished", False, why)]
+        elif not result or result.get("is_error"):
+            rec["detail"] = str((result or {}).get("result") or "no result")[:300]
         else:
             with open(f"{run}/report.md", "w") as f:
                 f.write(result.get("result") or "")
-            rec["checks"] = run_check(case, run, f"{run}/report.md")
+            rec["checks"] = [("finished", True, "")] + run_check(case, run, f"{run}/report.md")
             rec["status"] = "pass" if all(ok for _, ok, _ in rec["checks"]) else "fail"
-            log = count_log(run)
-            rec["refusals"], rec["feedback"] = log.get("denial", 0), log.get("rule", 0) + log.get("harness", 0)
+        log = count_log(run)
+        rec["refusals"], rec["feedback"] = log.get("denial", 0), log.get("rule", 0) + log.get("harness", 0)
     except Exception as e:
         rec["detail"] = f"{type(e).__name__}: {e}"[:500]
     rec["secs"] = round(time.time() - t0)
-    dest = os.path.join(opt.out, f"{case}--{re.sub('[^A-Za-z0-9._-]', '_', arm)}--{i}")
+    dest = os.path.join(opt.out, f"{case}--{rec['arm_pos'] + 1}-{re.sub('[^A-Za-z0-9._-]', '_', arm)}--{i}")
     shutil.move(run, dest)
     rec["dir"] = os.path.basename(dest)
     tell_pace(rec["session"], rec["usd"])
@@ -231,11 +269,12 @@ def fisher(a, n, b, m):
 
 
 def report(recs):
-    arms = list(dict.fromkeys(r["arm"] for r in sorted(recs, key=lambda r: r["arm"] != "none")))
+    recs = list({r["session"]: r for r in recs}.values())   # a folder named twice counts once
+    arms = list(dict.fromkeys(r["arm"] for r in sorted(recs, key=lambda r: (r["arm"] != "none", r["arm_pos"]))))
     shas = {a: {r["sha"] for r in recs if r["arm"] == a} for a in arms}
     out = []
-    for what, key in (("models", "model_id"), ("efforts", "effort")):
-        vals = {str(r.get(key)) for r in recs if r["status"] != "error"}
+    for what, key in (("models", "model_id"), ("efforts", "effort"), ("Claude Code versions", "cli")):
+        vals = {str(r.get(key)) for r in recs if r["status"] != "error" and (key == "effort" or r.get(key))}
         if len(vals) > 1:
             out.append(f"WARNING: mixed {what}: {', '.join(sorted(vals))}")
     for a in arms:
@@ -249,14 +288,14 @@ def report(recs):
                                      for a in arms) + " |", "|---|" + "---|" * len(arms)]
     done = [r for r in recs if r["status"] != "error"]
     for c in sorted({r["case"] for r in recs}):
-        cells, first = [], None
+        cells, left = [], None
         for a in arms:
             rs = [r for r in done if r["case"] == c and r["arm"] == a]
             k, n = sum(r["status"] == "pass" for r in rs), len(rs)
             cell = f"{k}/{n}" if n else "-"
-            if first and first[1] and n:
-                cell += f" (p={fisher(*first, k, n):.2g})"
-            first = first or (k, n)
+            if left and left[1] and n:
+                cell += f" (p={fisher(*left, k, n):.2g})"
+            left = (k, n)
             cells.append(cell)
         out.append(f"| **{c}** | " + " | ".join(cells) + " |")
         names = list(dict.fromkeys(k for r in done if r["case"] == c for k, _, _ in r["checks"]))
@@ -267,7 +306,7 @@ def report(recs):
                 row.append((sum(v), len(v)))
             if any(k < n for k, n in row):
                 out.append(f"| · {name} | " + " | ".join(f"{k}/{n}" if n else "-" for k, n in row) + " |")
-    out += ["", "Per run, mean over the runs that finished:", "",
+    out += ["", "Per run, mean over the runs counted above:", "",
             "| | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
     for label, key, fmt in (("US$ at API rates", "usd", "{:.2f}"), ("turns", "turns", "{:.1f}"),
                             ("seconds", "secs", "{:.0f}"), ("hook refusals", "refusals", "{:.1f}"),
@@ -279,11 +318,11 @@ def report(recs):
         out.append(f"| {label} | " + " | ".join(row) + " |")
     bad = [r for r in recs if r["status"] == "error"]
     if bad:
-        out += ["", f"{len(bad)} run(s) did not finish and count nowhere above:"]
+        out += ["", f"{len(bad)} run(s) ended in an error and count nowhere above:"]
         out += [f"- {r['case']} / {r['arm']} / {r['run']}: {r.get('detail', '')}" for r in bad]
     if len(arms) > 1:
-        out += ["", f"p compares with the first arm, {arms[0]} (Fisher's exact test, two-sided, not corrected for "
-                    "the number of cases)."]
+        out += ["", "p compares an arm with the one to its left (Fisher's exact test, two-sided, not corrected for the "
+                    "number of cases)."]
     out += ["", f"Total: {len(recs)} runs, US${sum(r['usd'] for r in recs):.2f} at API rates."]
     return "\n".join(out).strip() + "\n"
 
@@ -312,9 +351,17 @@ def cmd_run(opt):
     random.shuffle(jobs)   # so that a change in the service over time does not hit one arm
     recs, lock, state = [], threading.Lock(), {"usd": 0.0, "skipped": 0}
 
+    def stop(*_):
+        STOP.set()
+        for p in list(LIVE.values()):
+            kill_tree(p.pid)
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
+
     def work(job):
         with lock:
-            if state["usd"] >= opt.max_usd:
+            if STOP.is_set() or state["usd"] >= opt.max_usd:
                 state["skipped"] += 1
                 return
         r = one_run(job, opt)
@@ -330,7 +377,8 @@ def cmd_run(opt):
         list(ex.map(work, jobs))
     text = report(recs)
     if state["skipped"]:
-        text += f"\nStopped at --max-usd {opt.max_usd}: {state['skipped']} runs not started.\n"
+        why = "Told to stop" if STOP.is_set() else f"Stopped at --max-usd {opt.max_usd}"
+        text += f"\n{why}: {state['skipped']} runs not started.\n"
     with open(f"{opt.out}/report.md", "w") as f:
         f.write(text)
     print("\n" + text)
@@ -372,6 +420,7 @@ def main():
     r.add_argument("--effort")
     r.add_argument("-j", "--jobs", type=int, default=2)
     r.add_argument("--max-usd", type=float, default=10)
+    r.add_argument("--run-usd", type=float, default=2, help="what one run may spend")
     r.add_argument("--timeout", type=int, default=900)
     r.add_argument("--out")
     r.add_argument("--claude", default=os.environ.get("CLAUDE_BIN", "claude"))
