@@ -876,29 +876,36 @@ do_gh() {  # do_gh ARGS... -> rules 1 and 6 on gh subcommands
 }
 
 # ---------------------------------------------------------------- segment processing
-# DIRS: the directories a command may run in, one per line. More than one after a block whose cd may
-# not have run (if a; then cd x; fi). CURDIR: the one being checked. NREC: nested strings parsed so far.
+# Every command is checked in LIN, the directory it runs in if each cd before it ran, and in each of
+# DIRS, the directories (one per line) it may also run in when a cd in a block may not have
+# (if a; then cd x; fi). Block tracking changes only DIRS, so a script it misreads, or DIRS being
+# empty, never leaves less than LIN checked. CURDIR: the directory being checked.
+LIN=$BASE
 DIRS=$BASE
 CURDIR=$BASE
 DSN=0
 SKIPB=
-NREC=0
+NINH=0   # scripts read so far from text that an outer command put on an fd
 
-union() {  # union SET... -> UNI: the distinct lines of the sets
-  # Conditional cds multiply: past 16, directories that do not exist go first; 64 at most are kept.
-  local d k=0 all IFS=$NL
-  UNI=
+dedupe() {  # dedupe SET... -> UNI: the distinct lines of the sets; NU: how many
+  local d IFS=$NL
+  UNI= NU=0
   for d in $*; do
     case $NL$UNI$NL in *"$NL$d$NL"*) continue ;; esac
-    UNI=$UNI${UNI:+$NL}$d; k=$((k+1))
+    UNI=$UNI${UNI:+$NL}$d; NU=$((NU+1))
   done
-  [ $k -gt 16 ] || return
-  all=$UNI UNI= k=0
+}
+
+union() {  # union SET... -> UNI, like dedupe, but kept small, since conditional cds multiply:
+  # past 16, directories that do not exist are dropped, and at most 64 are kept
+  local d k=0 all IFS=$NL
+  dedupe "$@"
+  [ $NU -gt 16 ] || return
+  all=$UNI UNI=
   for d in $all; do
     [ -d "$d" ] && [ $k -lt 64 ] || continue
     UNI=$UNI${UNI:+$NL}$d; k=$((k+1))
   done
-  UNI=${UNI:-${all%%"$NL"*}}
 }
 
 fdnum() {  # fdnum WORD -> FDN; 1 if WORD is not a plausible fd number
@@ -968,16 +975,18 @@ inplace_paths() {  # inplace_paths sed|perl ARGS... -> rule 4 on the edited file
 }
 
 recurse() {  # recurse STRING LEVEL: run the parser on a nested shell string
-  local s0=$NS sds=$DIRS
+  local s0=$NS sds=$DIRS sl=$LIN
   [ "$2" -ge 4 ] && return
-  NREC=$((NREC+1)); [ $NREC -gt 500 ] && return   # heredocs that run each other multiply
   tokenize "$1" || return
   process_segs "$s0" "$NS" $(($2 + 1))
-  DIRS=$sds
+  DIRS=$sds LIN=$sl
 }
 
 run_fd() {  # run_fd FD LEVEL: a shell runs what FD holds, if a heredoc or here-string shows it
+  local body inh=1
   [ -n "${IN[$1]}" ] || return
+  for body in "${own[@]}"; do [ "$body" = "${IN[$1]}" ] && inh=0; done
+  if [ $inh = 1 ]; then NINH=$((NINH+1)); [ $NINH -gt 200 ] && return; fi   # heredocs that run each other multiply
   SKIPB=${IN[$1]}   # the script is being read from there, so its own commands do not get it again
   recurse "$SKIPB" "$2"
 }
@@ -1011,34 +1020,40 @@ do_git() {  # do_git LEVEL ARGS-after-git...
 # The functions below are parts of process_segs and use its local variables.
 
 # A block (if, while, until, for, select, case) may or may not run each of its parts, so:
+#   BK[n]    its kind: if, case or loop
 #   BBEG[n]  directories at its start
 #   BST[n]   directories at its start or after its condition, where the next branch begins
 #   BOUT[n]  directories at the end of the branches seen so far
 #   BELSE[n] set once there is an else: then one of the branches did run
-#   BLOOP[n] set in a loop and in blocks inside it
 # DIRS is empty between an `exit` that ends a branch and the else, elif or fi after it.
+# A keyword that does not fit the innermost block is a word (a case pattern, an array element).
 block_open() {  # block_open KEYWORD
-  local l=${BLOOP[bln]}
+  DIRS=${DIRS:-$LIN}
   bln=$((bln+1)); BBEG[bln]=$DIRS BST[bln]=$DIRS BOUT[bln]= BELSE[bln]=
-  case $1 in if|case) BLOOP[bln]=$l ;; *) BLOOP[bln]=1 ;; esac
+  case $1 in if|case) BK[bln]=$1 ;; *) BK[bln]=loop ;; esac
 }
-block_then() {  # at then or do
-  [ $bln -gt 0 ] || return
-  if [ -n "$CDYES" ]; then DIRS=$CDYES BST[bln]=$CDNO
+block_then() {  # block_then KIND: at then or do
+  local y=$CDYES n=$CDNO
+  CDYES= CDNO=
+  [ "${BK[bln]}" = "$1" ] || return
+  if [ -n "$y" ]; then DIRS=$y BST[bln]=$n
   else union "${BST[bln]}" "$DIRS"; BST[bln]=$UNI   # the condition may cd
   fi
-  CDYES= CDNO=
 }
 block_else() {  # block_else else|elif
-  [ $bln -gt 0 ] || return
+  [ "${BK[bln]}" = if ] || return
   union "${BOUT[bln]}" "$DIRS"; BOUT[bln]=$UNI DIRS=${BST[bln]}
-  if [ -n "${BLOOP[bln]}" ]; then union "$DIRS" "${BOUT[bln]}"; DIRS=$UNI; fi   # an earlier iteration may have run them
   [ "$1" = else ] && BELSE[bln]=1
 }
-block_close() {
-  [ $bln -gt 0 ] || return
+block_close() {  # block_close KIND
+  local n=$bln
+  # a pattern such as `if)` may have opened a block that nothing closes
+  [ "$1" = case ] && while [ $n -gt 0 ] && [ "${BK[n]}" != case ]; do n=$((n-1)); done
+  [ $n -gt 0 ] && [ "${BK[n]}" = "$1" ] || return
+  bln=$n
   if [ -n "${BELSE[bln]}" ]; then union "${BOUT[bln]}" "$DIRS"; else union "$DIRS" "${BOUT[bln]}" "${BST[bln]}"; fi
-  DIRS=${UNI:-${BST[bln]}} bln=$((bln-1))
+  DIRS=$UNI; dedupe "$rd" "${BBEG[bln]}"; rd=$UNI
+  bln=$((bln-1))
 }
 
 next_is() {  # next_is WORD...: only ; or newline, then one of these words, follows the segment
@@ -1061,19 +1076,20 @@ change_dir() {
   t=
   for nx in "${args[@]}"; do case $nx in -P|-L|-e|-@) ;; *) t=$nx; break ;; esac; done
   case $t in
-    ''|'~') [ "$cmd" = cd ] && DIRS=${HOME:-/} ;;
+    ''|'~') [ "$cmd" = cd ] && DIRS=${HOME:-/} LIN=${HOME:-/} ;;
     -) ;;
     *)
-      d=$DIRS
+      d=${DIRS:-$LIN}
       while [ -n "$d" ]; do
         resolve "$t" "${d%%"$NL"*}"; new=$new${new:+$NL}$RES
         case $d in *"$NL"*) d=${d#*"$NL"} ;; *) d= ;; esac
       done
-      union "$new"; DIRS=$UNI ;;
+      union "$new"; DIRS=$UNI
+      resolve "$t" "$LIN"; LIN=$RES ;;
   esac
 }
 
-run_shell() {  # check what the shell $cmd with $args runs, in each of DIRS
+run_shell() {  # check what the shell $cmd with $args runs
   local hasc hass
   case $cmd in
     bash|sh|zsh|dash|ksh|mksh|ash|yash|posh)
@@ -1126,8 +1142,8 @@ run_cmd() {  # check the command $cmd with $args, run in CURDIR
 }
 
 process_segs() {  # process_segs FIRST END LEVEL
-  local si=$1 se=$2 lvl=$3 k b t op nx i nw cmd j fd ex g0 d x bln=0 kw neg wrap closed CDYES= CDNO= IFS=$' \t\n'
-  local -a w W args own BBEG BST BOUT BELSE BLOOP EIN
+  local si=$1 se=$2 lvl=$3 k b t op nx i nw cmd j fd ex g0 d x rd bln=0 kw neg wrap closed CDYES= CDNO= IFS=$' \t\n'
+  local -a w W args own BK BBEG BST BOUT BELSE EIN
   # EIN: heredoc text by fd, from the command this is nested in and from `exec 3<<EOF`
   for fd in "${!IN[@]}"; do [ "${IN[fd]}" = "$SKIPB" ] || EIN[fd]=${IN[fd]}; done
   SKIPB=
@@ -1138,8 +1154,8 @@ process_segs() {  # process_segs FIRST END LEVEL
     t=${T[k]}
     if [ $((b - k)) = 1 ]; then
       case $t in
-        "$OPC(") DST[DSN]=$DIRS; DSN=$((DSN+1)); continue ;;
-        "$OPC)") if [ $DSN -gt 0 ]; then DSN=$((DSN-1)); DIRS=${DST[DSN]}; fi; continue ;;
+        "$OPC(") DST[DSN]=$DIRS DSTL[DSN]=$LIN; DSN=$((DSN+1)); continue ;;
+        "$OPC)") if [ $DSN -gt 0 ]; then DSN=$((DSN-1)); DIRS=${DST[DSN]} LIN=${DSTL[DSN]}; fi; continue ;;
       esac
     fi
     w=(); W=(); own=(); IN=(); ex=0
@@ -1164,22 +1180,19 @@ process_segs() {  # process_segs FIRST END LEVEL
         *) w[${#w[@]}]=$t ;;
       esac
     done
-    d=$DIRS
-    case ${w[0]} in fi|done|esac) union "${BBEG[bln]}" "$DIRS"; d=$UNI ;; esac   # opened before the block runs
-    while [ ${#W[@]} -gt 0 ] && [ -n "$d" ]; do
-      check_paths "redirection" "${d%%"$NL"*}" "${W[@]}"
-      case $d in *"$NL"*) d=${d#*"$NL"} ;; *) d= ;; esac
-    done
     # strip reserved words, wrappers and assignments
-    i=0; nw=${#w[@]} kw= neg=0 wrap= closed=
+    i=0; nw=${#w[@]} kw= neg=0 wrap= closed= rd=
     while [ $i -lt $nw ]; do
       t=${w[i]}
       if [[ $t =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then i=$((i+1)); continue; fi
       case $t in
         if|while|until) block_open "$t"; kw=$t ;;
-        then|do) block_then; kw= ;;
+        then) block_then if; kw= ;;
+        do) block_then loop; kw= ;;
         elif|else) block_else "$t"; kw=$t ;;
-        fi|done|esac) block_close; closed=1 ;;   # another keyword may follow: `fi else`, `fi fi`
+        fi) block_close if; closed=1 ;;   # another keyword may follow: `fi else`, `fi fi`
+        done) block_close loop; closed=1 ;;
+        'esac') block_close case; closed=1 ;;
         '!') neg=$((1-neg)) ;;
         coproc) ;;
         *) t= ;;
@@ -1200,6 +1213,13 @@ process_segs() {  # process_segs FIRST END LEVEL
         *) break ;;
       esac
     done
+    if [ ${#W[@]} -gt 0 ]; then
+      dedupe "$LIN" "$DIRS" "$rd"; d=$UNI   # rd: where the blocks closed here began, and so opened their redirections
+      while [ -n "$d" ]; do
+        check_paths "redirection" "${d%%"$NL"*}" "${W[@]}"
+        case $d in *"$NL"*) d=${d#*"$NL"} ;; *) d= ;; esac
+      done
+    fi
     [ -n "$closed" ] && group_stdin
     if [ $i -ge $nw ]; then
       if [ $ex = 1 ]; then   # exec with only redirections: they last (a cleared fd may be a subshell's, so keep it)
@@ -1225,7 +1245,7 @@ process_segs() {  # process_segs FIRST END LEVEL
         case ${SP[si-1]}:${w[0]} in 1:*|*:then|*:else) DIRS= ;; esac ;;
       bash|sh|zsh|dash|ksh|mksh|ash|yash|posh|source|.|eval) run_shell ;;
       *)
-        g0=$GITCMDS d=$DIRS
+        dedupe "$LIN" "$DIRS"; g0=$GITCMDS d=$UNI
         while [ -n "$d" ]; do
           CURDIR=${d%%"$NL"*}
           case $d in *"$NL"*) d=${d#*"$NL"} ;; *) d= ;; esac

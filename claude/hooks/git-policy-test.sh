@@ -748,6 +748,58 @@ A")"
 run_case allow "" Bash "$WT" "$(sh_ "bash -c 'exec 2>&1; cat' <<'A'
 git add -A
 A")"
+# a case pattern or array element that looks like a keyword does not close a block
+CD='if a; then
+case $s in
+  open) : ;;
+  done) : ;;
+esac'
+run_case deny 1 Bash "$R" "$(sh_ "$CD
+exit 0
+fi
+git commit -m x")"
+run_case deny 3 Bash "$F" "$(sh_ "$CD
+exit 0
+fi
+git add -A")"
+run_case deny 1 Bash "$R" "$(sh_ 'if a; then s=(done todo); exit 1; fi; git commit -m x')"
+run_case deny 1 Bash "$F" "$(sh_ "if true; then
+cd $R
+$CD
+exit 1
+fi
+git commit -m x
+fi")"
+run_case deny 1 Bash "$F" "$(sh_ "if true; then
+cd $R
+$CD
+:
+else
+git commit -m x
+fi
+fi")"
+run_case deny 1 Bash "$R" "$(sh_ "$CD
+:
+elif cd $F; then :; fi
+cd $R
+if b; then git commit -m x; fi")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then
+case \$s in
+  if) : ;;
+  fi) : ;;
+esac
+cd /tmp
+fi
+git commit -m x")"
+# redirections on the line of a keyword
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then exit 0; else echo hi > raw/a.md; fi')"
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then exit 0
+elif echo hi > raw/a.md; then :; fi')"
+run_case deny 4 Bash "$V" "$(sh_ 'if ! cd /tmp; then echo x > raw/a.md; fi')"
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then cd /tmp; if b; then :; fi fi > raw/a.md')"
+# the limit on nested shells covers only text inherited from an outer command
+run_case deny 3 Bash "$WT" "$(sh_ "$(i=0; while [ $i -lt 520 ]; do echo 'eval :'; i=$((i+1)); done)
+bash -c 'git add -A'")"
 # nested shells after conditional cds are read once, not once per directory
 t0=$(date +%s)
 run_case deny 3 Bash "$WT" "$(sh_ "$C4 bash -c \"$C4 bash -c '$C4 eval \\\"$C4 git add -A\\\"'\"")"
