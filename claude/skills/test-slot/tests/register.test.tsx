@@ -20,6 +20,7 @@ const TEST: Test = {
 const FREE: Free = {
   name: 'ext',
   repo: '/code/ext',
+  slot: '/slots/ext',
   commit: 'abc',
   label: 'main abc1234',
   since: '14:05',
@@ -47,6 +48,9 @@ const world = (on: On, start: Test[], free: Free | null = null) => {
     free,
     store: {} as Record<string, unknown>, // shared with other sessions
     isStoreBroken: false,
+    root: '/code/ext',
+    removed: [] as string[], // folders that are gone
+    folders: [] as (string | undefined)[], // where the script ran
     version: 1,
     session: 's1',
     fails: '',
@@ -66,16 +70,22 @@ const world = (on: On, start: Test[], free: Free | null = null) => {
     return <Text>engine</Text>
   })
   on('session.id', () => ({ value: slot.session }))
-  on('session.root', () => ({ value: '/code/ext' }))
+  on('session.root', () => ({ value: slot.root }))
+  on('session.cwd', () => ({ value: slot.root }))
   on('fs.list', () => ({ value: [{ name: 'ext', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }] }))
-  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false, version: slot.version } }))
+  on('fs.stat', (_, e) => {
+    if (slot.removed.includes(e.path)) throw new Error('ENOENT')
+    return { value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false, version: slot.version } }
+  })
   on('process.run', async (_, e) => {
+    if (slot.removed.includes(e.init?.cwd ?? '')) throw new Error('ENOENT')
+    slot.folders.push(e.init?.cwd)
     slot.runs.push(e.argv.slice(2))
     slot.envs.push(e.init?.env)
     const answer = (exitCode: number, stdout: string, stderr = '') => ({
       value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
     })
-    if (e.argv[2] === 'status') return answer(0, JSON.stringify({ dir: '/state', tests: slot.tests, free: slot.free }))
+    if (e.argv[2] === 'status') return answer(0, JSON.stringify({ dir: '/state', repo: '/code/ext', tests: slot.tests, free: slot.free }))
     await slot.releasing
     if (slot.fails) return answer(1, '', slot.fails)
     slot.set([])
@@ -219,6 +229,84 @@ test('one that could not be dismissed says why and stays', async ($, on) => {
   expect(slot.toasts).toHaveLength(1)
   expect(slot.toasts[0]).toMatch(/^Not dismissed\. /)
   expect(await ui.find({ key: 'dismiss abc' })).toBeDefined()
+  await ui.unmount()
+})
+
+test("a session's test elsewhere and this project's free slot show together, each with its button", async ($, on) => {
+  const clock = mock.clock(on)
+  world(on, [{ ...TEST, name: 'other', here: false }], FREE)
+  await $.session.start(START)
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /other test slot: my-branch/ })).toBeDefined()
+  await ui.press({ key: 'dismiss abc' })
+  expect(await ui.find({ type: 'Text', text: /ext test slot/ })).toBeUndefined()
+  expect(await ui.find({ key: `free ${TEST.id}` })).toBeDefined()
+  await ui.unmount()
+})
+
+test("dismissed in one project, the session's next project still shows", async ($, on) => {
+  const clock = mock.clock(on)
+  const slot = world(on, [], FREE)
+  slot.store['/code/ext'] = 'abc'
+  await $.session.start(START)
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /test slot/ })).toBeUndefined()
+  slot.root = '/code/two'
+  slot.free = { ...FREE, name: 'two', repo: '/code/two', slot: '/slots/two' }
+  await clock.advance(5_000)
+  expect(await ui.find({ type: 'Text', text: /two test slot/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test("with the session's worktree removed, it asks in the project", async ($, on) => {
+  const clock = mock.clock(on)
+  const slot = world(on, [])
+  slot.root = '/worktrees/dots'
+  await $.session.start(START)
+  await clock.settle()
+  expect(slot.folders).toEqual(['/worktrees/dots'])
+
+  slot.removed = ['/worktrees/dots']
+  slot.set([], FREE)
+  await clock.advance(5_000)
+  expect(slot.folders.at(-1)).toBe('/code/ext')
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /main abc1234/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the next day it asks again, as the time then needs its day', async ($, on) => {
+  const clock = mock.clock(on, { now: new Date(2026, 0, 1, 23, 59, 30).getTime() })
+  const slot = world(on, [], FREE)
+  await $.session.start(START)
+  await clock.advance(10_000)
+  const runs = slot.runs.length
+  slot.free = { ...FREE, since: '01 Jan 14:05' }
+  await clock.advance(10_000)
+  expect(slot.runs).toHaveLength(runs)
+  await clock.advance(20_000)
+  expect(slot.runs).toHaveLength(runs + 1)
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /test slot/ }))?.text).toMatch(/since 01 Jan 14:05/)
+  await ui.unmount()
+})
+
+test('a slot that is deleted goes from the line', async ($, on) => {
+  const clock = mock.clock(on)
+  const slot = world(on, [], FREE)
+  await $.session.start(START)
+  await clock.advance(10_000)
+  slot.removed = ['/slots/ext']
+  slot.free = null
+  await clock.advance(5_000)
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /test slot/ })).toBeUndefined()
   await ui.unmount()
 })
 

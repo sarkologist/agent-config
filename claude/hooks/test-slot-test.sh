@@ -123,7 +123,8 @@ slot s2 "$B" release --of "$ID";        t "--of the one there: freed, whoever's 
 slot s2 "$B" status --json;             t "a free slot isn't among the tests" j '.tests | length' 0
 t "this project's free slot: the default branch and what its last commit brought" j '.free | "\(.name) \(.repo) \(.label): \(.latest)"' "my ext $R main $(short "$R" origin/main): $(git -C "$R" log -1 --format=%s origin/main)"
 t "its commit" j .free.commit "$(git -C "$R" rev-parse origin/main)"
-slot s2 "$T" status --json;             t "outside its project: none" j .free null
+t "its folder, and the project's" j '"\(.free.slot) \(.repo)"' "$S $R"
+slot s2 "$T" status --json;             t "outside its project: none" j '"\(.free) \(.repo)"' "null "
 slot s2 "$B" put --of x;                t "--of is release's" test $RC = 1
 slot s2 "$B" put
 slot s2 "$B" status --json;             t "a slot with a test isn't free" j .free null
@@ -134,6 +135,10 @@ slot s1 "$PR" release; slot s1 "$PR" status --json
 t "a merged pull request: its title and number" j .free.latest 'A "blue" dot (#12)'
 q git -C "$PR" commit --allow-empty -m 'Merge pull request #13 from me/x'; slot s1 "$PR" release; slot s1 "$PR" status --json
 t "without a title: the subject" j .free.latest 'Merge pull request #13 from me/x'
+printf 'a \033[31mred\033[0m \302\233 one\a' | q git -C "$PR" commit --allow-empty -F -; slot s1 "$PR" release; slot s1 "$PR" status --json
+t "control characters are left out" j .free.latest 'a  [31mred [0m   one '
+perl -e 'print "\"" x 600000' | q git -C "$PR" commit --allow-empty -F -; slot s1 "$PR" release; slot s1 "$PR" status --json
+t "a huge subject is cut" j '.free.latest | length' 200
 rm -rf "${TEST_SLOT_ROOT:?}/merged" "${TEST_SLOT_STATE:?}/merged"
 unset CLAUDE_CONFIG_DIR
 

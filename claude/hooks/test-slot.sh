@@ -232,6 +232,7 @@ title() {
 }
 
 # What a commit brought: its subject or, for GitHub's merge of a pull request, that one's title and number.
+# No control characters, for which Claude Code refuses to draw a mod's row, and not too long for an argument.
 brought() {
   local s n b
   s=$(g log -1 --format=%s "$1" 2>/dev/null)
@@ -239,18 +240,18 @@ brought() {
     n=${s#Merge pull request } b=$(g log -1 --format=%b "$1" | sed -n 1p)
     [ -z "$b" ] || s="$b (${n%% *})" ;;
   esac
-  printf '%s' "$s"
+  printf '%s' "$s" | jq -Rrs 'gsub("\\p{Cc}+"; " ") | .[:200]'
 }
 
-# {dir, tests, free}: where the state files are, each project's test (`here`: in the project of this folder),
-# and this project's slot if it is free, else null.
+# {dir, repo, tests, free}: where the state files are, the project of this folder ("" if none), each project's
+# test (`here`: in that project), and that project's slot if it is free, else null.
 slots_json() {
   local here= free= f def
   if project "$PWD"; then
     here=$MAIN
     [ -f "$FILE" ] && [ "$(get kind)" = default ] && owned &&
-      free=$(jq -c --arg name "$NAME" --arg since "$(since "$(get at)")" --arg latest "$(brought "$(get commit)")" \
-        '{name: $name, repo, commit, label, since: $since, latest: $latest}' "$FILE")
+      free=$(jq -c --arg name "$NAME" --arg since "$(since "$(get at)")" --arg latest "$(brought "$(get commit)")" --arg slot "$SLOT" \
+        '{name: $name, repo, slot: $slot, commit, label, since: $since, latest: $latest}' "$FILE")
   fi
   for f in "$STATE"/*/state.json; do
     [ -f "$f" ] && [ "$(jq -r '.kind' "$f" 2>/dev/null)" = test ] && project "$(jq -r '.repo' "$f")" && [ "$FILE" = "$f" ] && owned || continue
@@ -259,7 +260,7 @@ slots_json() {
       --arg title "$(title "$(get session)")" --arg since "$(since "$(get at)")" \
       '{id: "\(.at) \(.commit) \(.session)", name: $name, repo, slot: $slot, label, since: $since, title: $title,
         here: (.repo == $here), mine: (.session == $me), base: $base}' "$f"
-  done | jq -sc --arg dir "$STATE" --argjson free "${free:-null}" '{dir: $dir, tests: ., free: $free}'
+  done | jq -sc --arg dir "$STATE" --arg repo "$here" --argjson free "${free:-null}" '{dir: $dir, repo: $repo, tests: ., free: $free}'
 }
 
 LABEL= WHERE= FIRST=0

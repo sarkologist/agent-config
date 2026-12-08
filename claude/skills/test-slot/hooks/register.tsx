@@ -16,9 +16,9 @@ const tests = atom({ plugin: 'test-slot', key: 'tests' } as const, [], { shape: 
 const freeing = atom({ plugin: 'test-slot', key: 'freeing' } as const, [])
 // Likewise for Free's.
 const free = atom({ plugin: 'test-slot', key: 'free' } as const, null, { shape: 'free-1' })
-const dismissed = atom({ plugin: 'test-slot', key: 'dismissed' } as const, '')
 
 let dir: string | undefined // where the state files are
+let repo = '' // the project's folder, as last known
 let seen = ''
 let looks = 0
 let isLooking = false
@@ -44,26 +44,39 @@ const versions = async ($: EngineInterface, of: string) => {
 }
 
 // The store, which sessions share, has the commit dismissed in each project, by its folder.
-const recall = async ($: EngineInterface, repo: string) => {
-  const known = await read($, dismissed)
-  const commit = await $.store.get(repo).catch(() => known)
-  const now = typeof commit === 'string' ? commit : ''
-  if (now !== known) await update($, dismissed, () => now)
+const isDismissed = async ($: EngineInterface, slot: Free) =>
+  (await $.store.get(slot.repo).catch(() => undefined)) === slot.commit
+
+const markDismissed = ($: EngineInterface, slot: Free) =>
+  update($, free, was => (was?.repo === slot.repo && was.commit === slot.commit ? { ...was, isDismissed: true } : was))
+
+// The session's folder may be a worktree that has been removed, as after a merge: then the project it was in.
+const status = async ($: EngineInterface) => {
+  const folders = [await $.session.root(), repo, await $.session.cwd()].filter(folder => folder !== '')
+  for (const folder of new Set(folders)) {
+    const answer = await run($, ['status', '--json'], folder, 20_000).catch(() => undefined)
+    if (answer) return answer
+  }
+  return run($, ['status', '--json'], '/', 20_000)
 }
 
 const ask = async ($: EngineInterface): Promise<void> => {
-  const root = await $.session.root()
-  // The session's folder may be a worktree that has been removed.
-  const { exitCode, stdout, stderr } = await run($, ['status', '--json'], root, 20_000).catch(() =>
-    run($, ['status', '--json'], '/', 20_000),
-  )
+  const { exitCode, stdout, stderr } = await status($)
   if (exitCode !== 0) throw new Error(stderr)
-  const answer = JSON.parse(stdout) as { dir: string; tests: Test[]; free: Free | null }
+  const answer = JSON.parse(stdout) as { dir: string; repo: string; tests: Test[]; free: Free | null }
   dir = answer.dir
+  repo = answer.repo
   const shown = answer.tests.filter(test => test.here || test.mine)
   await update($, tests, () => shown)
-  if (answer.free) await recall($, answer.free.repo) // first, so that a dismissed one doesn't flash
-  await update($, free, () => answer.free)
+  const slot = answer.free
+  const isStored = slot !== null && (await isDismissed($, slot))
+  // (It may have been dismissed here meanwhile.)
+  await update($, free, was =>
+    slot && {
+      ...slot,
+      isDismissed: isStored || (was?.repo === slot.repo && was.commit === slot.commit && was.isDismissed),
+    },
+  )
 }
 
 const look = async ($: EngineInterface) => {
@@ -71,11 +84,14 @@ const look = async ($: EngineInterface) => {
   isLooking = true
   try {
     // The id too: /clear starts another session in this one, with none of the values kept here.
-    const now = `${await $.session.id()} ${await $.session.root()}\n${dir === undefined ? '' : await versions($, dir)}`
+    // The day: `since` leaves it out when it is today. And a slot that was deleted, which changes no state.
+    const slot = await read($, free)
+    const isDeleted = slot !== null && !(await $.fs.stat(slot.slot).catch(() => undefined))
+    const day = new Date(await $.clock.now()).toDateString()
+    const now = `${await $.session.id()} ${await $.session.root()} ${day} ${isDeleted}\n${dir === undefined ? '' : await versions($, dir)}`
     const isDue = ++looks % LOOKS_PER_CHECK === 0 && (hasFailed || (await read($, tests)).length > 0)
     if (now === seen && !isDue) {
-      const slot = await read($, free)
-      if (slot) await recall($, slot.repo)
+      if (slot && !slot.isDismissed && (await isDismissed($, slot))) await markDismissed($, slot)
       return
     }
     seen = now
@@ -115,7 +131,7 @@ const release = async ($: EngineInterface, test: Test) => {
 const dismiss = async ($: EngineInterface, slot: Free) => {
   try {
     await $.store.set(slot.repo, slot.commit)
-    await update($, dismissed, () => slot.commit)
+    await markDismissed($, slot)
   } catch (error) {
     $.ui.toast(`Not dismissed. ${why(error)}`, { timeoutMs: 10_000 })
   }
@@ -133,7 +149,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const shown = await read($, tests)
     const slot = await read($, free)
-    const isFreeShown = slot !== null && slot.commit !== (await read($, dismissed))
+    const isFreeShown = slot !== null && !slot.isDismissed
     if (e.props.hasSurvey || (shown.length === 0 && !isFreeShown)) return next(e)
     const ids = await read($, freeing)
     const { Box, Button, Text } = $.ui.resolve(e)

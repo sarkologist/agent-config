@@ -23,6 +23,7 @@ export type Free = {
   /** The project. */
   name: string
   repo: string
+  slot: string
   commit: string
   /** The branch and commit. */
   label: string
@@ -37,9 +38,8 @@ declare module 'claude-code' {
       tests: Shaped<Test[]>
       /** The tests being freed, by id. */
       freeing: string[]
-      free: Shaped<Free | null>
-      /** The commit whose line was dismissed in this project, in any session; '' if none. */
-      dismissed: string
+      /** `isDismissed`: that commit's line was dismissed, here or in another session. */
+      free: Shaped<(Free & { isDismissed: boolean }) | null>
     }
   }
 }
