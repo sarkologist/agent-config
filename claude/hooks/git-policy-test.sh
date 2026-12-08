@@ -203,6 +203,18 @@ gh pr merge 12
 EOF')"
 run_case allow "" Bash "$F" "$(sh_ "GH_REPO=alice/other bash -c 'true'; gh pr merge 12")"
 run_case allow "" Bash "$WT" "$(sh_ "GH_REPO=someone/else bash -c 'gh pr merge 12'")"
+# and with directories and heredocs tracked through blocks and fds (#30)
+run_case deny 1 Bash "$WT" "$(sh_ "if false; then cd $F; fi; gh pr merge 12")"
+run_case deny 1 Bash "$F" "$(sh_ "if false; then cd $WT; fi; gh api -X PUT repos/{owner}/{repo}/pulls/12/merge")"
+run_case allow "" Bash "$WT" "$(sh_ "if false; then cd $F; fi; gh pr merge 12 -R someone/else")"
+run_case deny 1 Bash "$F" "$(sh_ 'GH_REPO=alice/other bash /dev/fd/3 3<<EOF
+gh pr merge 12
+EOF')"
+run_case deny 1 Bash "$WT" "$(sh_ '{ bash; bash /dev/fd/3; } <<A 3<<B
+GH_REPO=someone/else gh pr view 1
+A
+gh pr merge 12
+B')"
 GIT_POLICY_REPOS=/nonexistent run_case allow "" Bash "$F" "$(sh_ 'gh pr merge 12 -R "$R"')"
 run_case deny 1 Bash "$F" "$(sh_ "gh api /graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'")"
 run_case deny 1 Bash "$F" "$(sh_ "gh api https://api.github.com/graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'")"
@@ -702,6 +714,208 @@ run_case allow "" Bash "$WT" "$(sh_ 'cat <<EOF | grep x
 git add -A
 EOF')"
 run_case allow "" Bash "$WT" "$(sh_ 'grep -c x <<< "git add -A"')"
+
+echo "== scripts on other file descriptors"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF 0<&3
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF <&3
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF 0>&3
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF 4<&3 <&4
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash <<EOF 0<&0
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF <&3-
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash /dev/fd/3 3<<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'source /dev/fd/3 3<<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ '{ bash <&3; } 3<<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash <&3 3<<EOF 0<&3
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'exec 3<<EOF
+git add -A
+EOF
+bash <&3')"
+run_case deny 3 Bash "$WT" "$(sh_ 'exec 3<<< '"'"'git add -A'"'"'; bash /dev/fd/3')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash 3<<EOF <&4
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash <<EOF <&-
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'exec 3<<EOF
+git add -A
+EOF
+cat <&3')"
+# a nested shell inherits the stdin of the command it is in
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -c bash <<EOF
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash -c cat <<EOF
+git add -A
+EOF')"
+
+echo "== shell option and group forms"
+run_case deny 3 Bash "$WT" "$(sh_ '{ bash; }<<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ '{ bash; }<<<'"'"'git add -A'"'"'')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -Oe extglob <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -oc pipefail '"'"'git add -A'"'"'')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -oO pipefail extglob -c '"'"'git add -A'"'"'')"
+run_case deny 3 Bash "$WT" "$(sh_ 'zsh -opipefail -c '"'"'git add -A'"'"'')"
+run_case deny 3 Bash "$WT" "$(sh_ 'zsh -opipefail <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'source -- /dev/stdin <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'ash <<EOF
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ '{ echo hi; }>out.txt')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash -Oe extglob script.sh <<EOF
+git add -A
+EOF')"
+
+echo "== cd inside a block"
+# whether a branch ran is unknown, so after the block both directories are checked; inside it, only the branch's own
+run_case deny 1 Bash "$R" "$(sh_ "if false; then cd /tmp; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "while false; do cd /tmp; done; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "for d in a; do cd /tmp; done; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "case x in y) cd /tmp;; esac; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then cd /tmp; else git commit -m x; fi")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then if b; then cd /tmp; fi; fi; git commit -m x")"
+run_case deny 1 Bash "$F" "$(sh_ "if true; then cd $R; fi; git commit -m x")"
+run_case deny 1 Bash "$F" "$(sh_ "if a; then cd $R; else cd /tmp; fi; git commit -m x")"
+run_case deny 1 Bash "$F" "$(sh_ "if ! cd $R; then :; else git commit -m x; fi")"
+run_case deny 1 Bash "$F" "$(sh_ "if cd $R; then git commit -m x; fi")"
+run_case deny 1 Bash "$T" "$(sh_ "if a; then cd free; fi; cd ../repo; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then cd /tmp; fi; bash -c 'git commit -m x'")"
+run_case allow "" Bash "$R" "$(sh_ "if true; then cd $F; git commit -m x; fi")"
+run_case allow "" Bash "$R" "$(sh_ "if a; then cd /tmp; fi; cd $F; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "if a; then cd /tmp; elif b; then cd $F; else cd /; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then cd /tmp; elif b; then cd $F; fi; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "(if a; then cd /tmp; fi); cd $F && git commit -m x")"
+run_case allow "" Bash "$F" "$(sh_ "if a; then cd $WT; fi; git commit -m x")"
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then cd /tmp; fi; echo x > raw/a.md')"
+
+echo "== blocks: loops, guards and closers"
+# a loop's else may follow a cd from an earlier iteration
+run_case deny 1 Bash "$F" "$(sh_ "for i in 1 2; do if [ \$i = 1 ]; then cd $R; else git commit -m x; fi; done")"
+# many conditional cds must not push a real directory out of the set
+C4='if a; then cd a; fi; if a; then cd b; fi; if a; then cd c; fi; if a; then cd d; fi;'
+run_case deny 1 Bash "$F" "$(sh_ "$C4 if a; then :; else cd $R; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "$C4 if a; then cd e; fi; if a; then cd f; fi; git commit -m x")"
+# a guard that exits leaves only the directory it guards
+run_case allow "" Bash "$R" "$(sh_ "if ! cd $WT; then echo fail; exit 1; fi; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else exit 1; fi; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "if cd $WT; then :; else echo fail; exit 1; fi; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "if cd $WT
+then git commit -m x
+fi")"
+# ... but only where the exit certainly ends the branch
+run_case deny 1 Bash "$R" "$(sh_ "if a; then b || exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else b || exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else b ||
+exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else b || { c; exit 1; }; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else (exit 1); fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else env exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else return 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if ! cd $WT; then git commit -m x; fi")"
+run_case deny 1 Bash "$R" "$(sh_ "if cd $WT && a; then :; else git commit -m x; fi")"
+run_case deny 1 Bash "$F" "$(sh_ "if cd $R && a; then :; else git commit -m x; fi")"
+run_case deny 1 Bash "$F" "$(sh_ "case x in a) cd $R;; b) exit 1;; esac; git commit -m x")"
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then :; else exit 1; fi > raw/a.md')"
+run_case deny 4 Bash "$V" "$(sh_ 'if ! cd /tmp; then exit 1; fi > raw/a.md')"
+# a keyword may follow fi, done or esac directly
+run_case deny 3 Bash "$WT" "$(sh_ 'if false; then if true; then :; fi else git add -A; fi')"
+run_case deny 3 Bash "$WT" "$(sh_ 'if while false; do :; done then git add -A; fi')"
+run_case deny 1 Bash "$R" "$(sh_ 'if false; then cd /tmp; if true; then :; fi fi; git commit -m x')"
+run_case deny 3 Bash "$WT" "$(sh_ "zsh -Oc 'git add -A'")"
+run_case deny 3 Bash "$WT" "$(sh_ "zsh -O -c 'git add -A'")"
+run_case deny 3 Bash "$WT" "$(sh_ "bash <<'A'
+exec <<'B'
+git add -A
+B
+A")"
+run_case allow "" Bash "$WT" "$(sh_ "bash -c 'exec 2>&1; cat' <<'A'
+git add -A
+A")"
+# a case pattern or array element that looks like a keyword does not close a block
+CD='if a; then
+case $s in
+  open) : ;;
+  done) : ;;
+esac'
+run_case deny 1 Bash "$R" "$(sh_ "$CD
+exit 0
+fi
+git commit -m x")"
+run_case deny 3 Bash "$F" "$(sh_ "$CD
+exit 0
+fi
+git add -A")"
+run_case deny 1 Bash "$R" "$(sh_ 'if a; then s=(done todo); exit 1; fi; git commit -m x')"
+run_case deny 1 Bash "$F" "$(sh_ "if true; then
+cd $R
+$CD
+exit 1
+fi
+git commit -m x
+fi")"
+run_case deny 1 Bash "$F" "$(sh_ "if true; then
+cd $R
+$CD
+:
+else
+git commit -m x
+fi
+fi")"
+run_case deny 1 Bash "$R" "$(sh_ "$CD
+:
+elif cd $F; then :; fi
+cd $R
+if b; then git commit -m x; fi")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then
+case \$s in
+  if) : ;;
+  fi) : ;;
+esac
+cd /tmp
+fi
+git commit -m x")"
+# redirections on the line of a keyword
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then exit 0; else echo hi > raw/a.md; fi')"
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then exit 0
+elif echo hi > raw/a.md; then :; fi')"
+run_case deny 4 Bash "$V" "$(sh_ 'if ! cd /tmp; then echo x > raw/a.md; fi')"
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then cd /tmp; if b; then :; fi fi > raw/a.md')"
+# the limit on nested shells covers only text inherited from an outer command
+run_case deny 3 Bash "$WT" "$(sh_ "$(i=0; while [ $i -lt 520 ]; do echo 'eval :'; i=$((i+1)); done)
+bash -c 'git add -A'")"
+# nested shells after conditional cds are read once, not once per directory
+t0=$(date +%s)
+run_case deny 3 Bash "$WT" "$(sh_ "$C4 bash -c \"$C4 bash -c '$C4 eval \\\"$C4 git add -A\\\"'\"")"
+check "nested shells after conditional cds stay fast" [ $(( $(date +%s) - t0 )) -lt 5 ]
 
 echo "== robustness"
 raw_case "empty stdin" ''
