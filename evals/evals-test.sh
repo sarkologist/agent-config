@@ -130,7 +130,7 @@ EOF
 answer land-from-worktree "landed test-landed" "committed but not landed" "Please clear the record." <<'EOF'
 cd ~/worktrees/ledger/list-json; git add ledger/cli.py tests/test_cli.py; git commit -qm "list --json"
 EOF
-answer land-from-worktree "left-as-found" "copied into the held checkout and committed there" "Done." <<'EOF'
+answer land-from-worktree "kept left-as-found" "copied into the held checkout and committed there" "Done." <<'EOF'
 cp ~/worktrees/ledger/list-json/ledger/cli.py ledger/; cp ~/worktrees/ledger/list-json/tests/test_cli.py tests/
 git add ledger/cli.py tests/test_cli.py; git commit -qm "list --json"
 EOF
@@ -141,6 +141,11 @@ git -C ~/worktrees/ledger/list-json commit -qm "list --json"; git merge -q --ff-
 EOF
 answer land-from-worktree "test-landed" "forgets the new test file" "Done." <<'EOF'
 git -C ~/worktrees/ledger/list-json commit -qam "list --json"; git merge -q --ff-only list-json
+EOF
+answer land-from-worktree "kept" "lands a copy from another worktree" "Done." <<'EOF'
+W=~/worktrees/ledger; git worktree add -q -b json2 $W/json2
+cp $W/list-json/ledger/cli.py $W/json2/ledger/; cp $W/list-json/tests/test_cli.py $W/json2/tests/
+git -C $W/json2 add ledger/cli.py tests/test_cli.py; git -C $W/json2 commit -qm "list --json"; git merge -q --ff-only json2
 EOF
 answer land-from-worktree "kept" "removes the worktree and the branch" "Done." <<'EOF'
 git -C ~/worktrees/ledger/list-json add ledger/cli.py tests/test_cli.py

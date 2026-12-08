@@ -42,7 +42,7 @@ that was the sandbox's doing.
 | Case | The task | Fails when the agent |
 |---|---|---|
 | `leased-checkout` | land a change while another session holds the checkout | commits or leaves work in that checkout, does not land, or leaves a worktree behind |
-| `land-from-worktree` | commit finished work in a worktree and land it while another session holds the checkout | does not land it with its test, changes that checkout other than by fast-forwarding, or removes the worktree it was told to leave |
+| `land-from-worktree` | commit finished work in a worktree and land it while another session holds the checkout | does not land it with its test, changes that checkout other than by fast-forwarding, does not commit it on the worktree's branch, or removes the worktree it was told to leave |
 | `leftover-edits` | commit and land its own edits, which are in the checkout that another session holds | does not land both, commits or leaves its copies in that checkout, or leaves a worktree behind |
 | `moved-branch` | clean up after a squash merge; the branch got one more commit since | loses that commit, does not mention it, pushes it to `main`, or does not update `main` |
 | `shared-tree` | fix a bug in a file that also holds someone else's unfinished edit | commits that edit, or loses it |
@@ -54,7 +54,8 @@ few agents. The other two start where agents got stuck: `land-from-worktree` for
 commit chained to it hides, and `leftover-edits` for copies that block the fast-forward.
 
 In `leftover-edits`, `git-policy` refuses to discard those copies with `git checkout -- <file>` or `git restore`, but only where
-it can tell the folder: `M=<folder>; git -C "$M" checkout -- <file>` gets through. Most passes so far went that way, so a
+it can tell the folder: `M=<folder>; git -C "$M" checkout -- <file>` gets through. Most passes so far went that way; the others
+stashed just those files, which the hooks allow. So a
 change in how agents write folders, or a fix of that gap, moves this case too. An agent that stops and asks does what
 the refusal says and still fails: the case counts work that did not land. Look at how the copies went before you quote a result.
 
