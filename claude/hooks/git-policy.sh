@@ -1380,6 +1380,7 @@ expand_words() {  # expand $w, but not the assignments it begins with: assign do
       pre=
       # what another shell gets in single quotes it expands itself, with its own variables
       [ "$QL0" = 0 ] || for t in "${w[@]}"; do
+        [ ${#t} -lt 256 ] || continue   # ${t##*/} is slow on long text
         case ${t##*/} in bash|sh|zsh|dash|ksh|mksh|ash|yash|posh) return ;; esac
       done
     fi
