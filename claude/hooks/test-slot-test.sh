@@ -120,9 +120,21 @@ t "--of another test than the one there: refused" test $RC = 1
 t "that one stays" grep -q "feat-a" "$S/manifest.json"
 slot s1 "$A" status --json; ID=$(printf '%s' "$OUT" | jq -r '.tests[0].id'); t "no title: none" j '.tests[0].title' ""
 slot s2 "$B" release --of "$ID";        t "--of the one there: freed, whoever's it is" test $RC = 0
-slot s2 "$B" status --json;             t "a free slot isn't listed" j '.tests | length' 0
+slot s2 "$B" status --json;             t "a free slot isn't among the tests" j '.tests | length' 0
+t "this project's free slot: the default branch and what its last commit brought" j '.free | "\(.name) \(.repo) \(.label): \(.latest)"' "my ext $R main $(short "$R" origin/main): $(git -C "$R" log -1 --format=%s origin/main)"
+t "its commit" j .free.commit "$(git -C "$R" rev-parse origin/main)"
+slot s2 "$T" status --json;             t "outside its project: none" j .free null
 slot s2 "$B" put --of x;                t "--of is release's" test $RC = 1
 slot s2 "$B" put
+slot s2 "$B" status --json;             t "a slot with a test isn't free" j .free null
+PR=$T/merged; q git init -b main "$PR"; commit "$PR" a.txt one
+q git -C "$PR" commit --allow-empty -m 'Merge pull request #12 from me/dots' -m 'A "blue" dot' -m 'More.'
+slot s1 "$PR" status --json;            t "no slot yet: none free" j .free null
+slot s1 "$PR" release; slot s1 "$PR" status --json
+t "a merged pull request: its title and number" j .free.latest 'A "blue" dot (#12)'
+q git -C "$PR" commit --allow-empty -m 'Merge pull request #13 from me/x'; slot s1 "$PR" release; slot s1 "$PR" status --json
+t "without a title: the subject" j .free.latest 'Merge pull request #13 from me/x'
+rm -rf "${TEST_SLOT_ROOT:?}/merged" "${TEST_SLOT_STATE:?}/merged"
 unset CLAUDE_CONFIG_DIR
 
 echo "== release and the default branch"

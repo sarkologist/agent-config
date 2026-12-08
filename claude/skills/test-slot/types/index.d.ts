@@ -18,12 +18,28 @@ export type Test = {
   base: string
 }
 
+/** This project's slot, holding the default branch, as `test-slot.sh status --json` gives it. */
+export type Free = {
+  /** The project. */
+  name: string
+  repo: string
+  commit: string
+  /** The branch and commit. */
+  label: string
+  since: string
+  /** What its last commit brought: a subject, or a pull request's title and number. */
+  latest: string
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'test-slot': {
       tests: Shaped<Test[]>
       /** The tests being freed, by id. */
       freeing: string[]
+      free: Shaped<Free | null>
+      /** The commit whose line was dismissed in this project, in any session; '' if none. */
+      dismissed: string
     }
   }
 }

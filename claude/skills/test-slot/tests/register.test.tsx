@@ -3,7 +3,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import type { Test } from '../types'
+import type { Free, Test } from '../types'
 
 const TEST: Test = {
   id: '1 abc s1',
@@ -16,6 +16,14 @@ const TEST: Test = {
   here: true,
   mine: true,
   base: 'origin/main',
+}
+const FREE: Free = {
+  name: 'ext',
+  repo: '/code/ext',
+  commit: 'abc',
+  label: 'main abc1234',
+  since: '14:05',
+  latest: 'A blue dot (#12)',
 }
 const BAND = {
   plugin: 'test-slot',
@@ -33,9 +41,12 @@ const BAND = {
 } as const
 
 // The engine and test-slot.sh beneath the mod: `slot.tests` is what the script answers.
-const world = (on: On, start: Test[]) => {
+const world = (on: On, start: Test[], free: Free | null = null) => {
   const slot = {
     tests: start,
+    free,
+    store: {} as Record<string, unknown>, // shared with other sessions
+    isStoreBroken: false,
     version: 1,
     session: 's1',
     fails: '',
@@ -43,8 +54,9 @@ const world = (on: On, start: Test[]) => {
     runs: [] as string[][],
     envs: [] as unknown[],
     toasts: [] as string[],
-    set(next: Test[]) {
+    set(next: Test[], nextFree: Free | null = null) {
       slot.tests = next
+      slot.free = nextFree
       slot.version += 1
     },
   }
@@ -63,11 +75,20 @@ const world = (on: On, start: Test[]) => {
     const answer = (exitCode: number, stdout: string, stderr = '') => ({
       value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
     })
-    if (e.argv[2] === 'status') return answer(0, JSON.stringify({ dir: '/state', tests: slot.tests }))
+    if (e.argv[2] === 'status') return answer(0, JSON.stringify({ dir: '/state', tests: slot.tests, free: slot.free }))
     await slot.releasing
     if (slot.fails) return answer(1, '', slot.fails)
     slot.set([])
     return answer(0, '')
+  })
+  on('store.get', (_, e) => {
+    if (slot.isStoreBroken) throw new Error('locked')
+    return { value: slot.store[e.key] }
+  })
+  on('store.set', (_, e) => {
+    if (slot.isStoreBroken) throw new Error('locked')
+    slot.store[e.key] = e.value
+    return { value: undefined }
   })
   on('ui.toast', (_, e) => {
     slot.toasts.push(e.text ?? '')
@@ -120,18 +141,95 @@ test('a test put in later shows within seconds', async ($, on) => {
   await ui.unmount()
 })
 
-test('a free slot shows nothing, and no process runs while nothing changes', async ($, on) => {
+test('no slot shows nothing', async ($, on) => {
   const clock = mock.clock(on)
-  const slot = world(on, [])
+  world(on, [])
+  await $.session.start(START)
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('engine')
+  await ui.unmount()
+})
+
+test('a free slot shows the default branch and what it last got, on every surface', async ($, on) => {
+  const clock = mock.clock(on)
+  world(on, [], FREE)
+  await $.session.start(START)
+  await clock.settle()
+
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const line = await ui.find({ type: 'Text', text: /test slot/ })
+    expect(line?.text).toBe('ext test slot: main abc1234, since 14:05. Latest: A blue dot (#12)')
+    expect(await ui.find({ type: 'Button', text: /Free slot/ })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('dismissed, it is gone until the default branch moves on', async ($, on) => {
+  const clock = mock.clock(on)
+  const slot = world(on, [], FREE)
+  await $.session.start(START)
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.press({ key: 'dismiss abc' })
+  expect(await ui.find({ type: 'Text', text: /test slot/ })).toBeUndefined()
+  expect(slot.store).toEqual({ '/code/ext': 'abc' })
+
+  slot.set([TEST]) // a test and back, on the same commit
+  await clock.advance(5_000)
+  expect(await ui.find({ type: 'Text', text: /my-branch/ })).toBeDefined()
+  slot.set([], { ...FREE, since: '15:00' })
+  await clock.advance(5_000)
+  expect(await ui.find({ type: 'Text', text: /test slot/ })).toBeUndefined()
+
+  slot.set([], { ...FREE, commit: 'def', label: 'main def5678' })
+  await clock.advance(5_000)
+  expect(await ui.find({ type: 'Text', text: /main def5678/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('dismissed in another session, it goes here too, without a process', async ($, on) => {
+  const clock = mock.clock(on)
+  const slot = world(on, [], FREE)
+  await $.session.start(START)
+  await clock.advance(5_000)
+  const runs = slot.runs.length
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ key: 'dismiss abc' })).toBeDefined()
+  slot.store['/code/ext'] = 'abc'
+  await clock.advance(5_000)
+  expect(await ui.find({ type: 'Text', text: /test slot/ })).toBeUndefined()
+  expect(slot.runs).toHaveLength(runs)
+  await ui.unmount()
+})
+
+test('one that could not be dismissed says why and stays', async ($, on) => {
+  const clock = mock.clock(on)
+  const slot = world(on, [], FREE)
+  slot.isStoreBroken = true
+  await $.session.start(START)
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.press({ key: 'dismiss abc' })
+  expect(slot.toasts).toHaveLength(1)
+  expect(slot.toasts[0]).toMatch(/^Not dismissed\. /)
+  expect(await ui.find({ key: 'dismiss abc' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('no process runs while a free slot does not change', async ($, on) => {
+  const clock = mock.clock(on)
+  const slot = world(on, [], FREE)
   await $.session.start(START)
   await clock.advance(10_000)
   const runs = slot.runs.length
   await clock.advance(600_000)
   expect(slot.runs).toHaveLength(runs)
-
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('engine')
-  await ui.unmount()
 })
 
 test('one press frees it, that test and no other', async ($, on) => {

@@ -8,7 +8,8 @@
 #   test-slot.sh release --of <id>      the same, if the slot still holds that test (id: from status --json),
 #                                       whoever's it is: for a button the user presses
 #   test-slot.sh status                 what the slot holds, for whom, since when
-#   test-slot.sh status --json          every project's test, for the mod that shows them (claude/skills/test-slot)
+#   test-slot.sh status --json          every project's test, and this project's slot if it is free, for the mod
+#                                       that shows them (claude/skills/test-slot)
 #   test-slot.sh hook                   Stop hook (below); reads the hook's JSON on stdin
 #
 # Run it in any checkout or worktree of the project. The slot is $TEST_SLOT_ROOT (default
@@ -230,10 +231,27 @@ title() {
   done
 }
 
-# {dir, tests}: where the state files are, and each project's test. `here`: in the project of this folder.
-tests_json() {
-  local here= f def
-  project "$PWD" && here=$MAIN
+# What a commit brought: its subject or, for GitHub's merge of a pull request, that one's title and number.
+brought() {
+  local s n b
+  s=$(g log -1 --format=%s "$1" 2>/dev/null)
+  case $s in "Merge pull request #"*)
+    n=${s#Merge pull request } b=$(g log -1 --format=%b "$1" | sed -n 1p)
+    [ -z "$b" ] || s="$b (${n%% *})" ;;
+  esac
+  printf '%s' "$s"
+}
+
+# {dir, tests, free}: where the state files are, each project's test (`here`: in the project of this folder),
+# and this project's slot if it is free, else null.
+slots_json() {
+  local here= free= f def
+  if project "$PWD"; then
+    here=$MAIN
+    [ -f "$FILE" ] && [ "$(get kind)" = default ] && owned &&
+      free=$(jq -c --arg name "$NAME" --arg since "$(since "$(get at)")" --arg latest "$(brought "$(get commit)")" \
+        '{name: $name, repo, commit, label, since: $since, latest: $latest}' "$FILE")
+  fi
   for f in "$STATE"/*/state.json; do
     [ -f "$f" ] && [ "$(jq -r '.kind' "$f" 2>/dev/null)" = test ] && project "$(jq -r '.repo' "$f")" && [ "$FILE" = "$f" ] && owned || continue
     def=$(default_ref) || def=
@@ -241,7 +259,7 @@ tests_json() {
       --arg title "$(title "$(get session)")" --arg since "$(since "$(get at)")" \
       '{id: "\(.at) \(.commit) \(.session)", name: $name, repo, slot: $slot, label, since: $since, title: $title,
         here: (.repo == $here), mine: (.session == $me), base: $base}' "$f"
-  done | jq -sc --arg dir "$STATE" '{dir: $dir, tests: .}'
+  done | jq -sc --arg dir "$STATE" --argjson free "${free:-null}" '{dir: $dir, tests: ., free: $free}'
 }
 
 LABEL= WHERE= FIRST=0
@@ -263,7 +281,7 @@ done
 case $cmd in put) ;; release|status) [ -z "$arg" ] || die "$cmd takes no ref" ;; *) die "usage: test-slot.sh put [--take] [<ref>] | release [--take | --of <id>] | status [--json]" ;; esac
 # Without a session id (a terminal, another agent), whoever works in this checkout.
 ME=${TEST_SLOT_SESSION:-${CLAUDE_CODE_SESSION_ID:-$(git rev-parse --show-toplevel 2>/dev/null)}}
-[ $json = 0 ] || { tests_json; exit; }
+[ $json = 0 ] || { slots_json; exit; }
 project "$PWD" || die "run this in a git checkout of the project"
 
 case $cmd in
