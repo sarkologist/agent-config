@@ -68,8 +68,9 @@ says "gives the worktree's path without a variable" "worktree add \"$HOME/worktr
 says "says to write the folder out" 'git -C /full/path commit ..., or cd /full/path && ... at the very start'
 says "says a variable is not read" 'cannot read a variable (git -C "$W")'
 says "says to run git for two checkouts separately" 'run git for two checkouts in separate tool calls'
-says "says the fast-forward merge is allowed" 'run git merge --ff-only <branch> there. That merge is allowed now'
-says "says to rebase, and merge only where the default branch is checked out" 'rebase onto that branch and, if the main checkout is on it'
+says "says the fast-forward merge is allowed" 'That merge is allowed now'
+says "says to rebase, and merge only where the default branch is checked out" 'rebase onto that branch and, if the main checkout is on it, run git merge --ff-only <branch> there (if it is on another branch, leave yours and say so)'
+says "says to ask for the record to be cleared only as a last resort" 'Only if you must work in '
 says "names the pull request" 'through its pull request, or'
 run allow "B edits in a worktree of the same repo" "$(ed B Edit "$WT" "$WT/a.txt")"
 run deny  "A is now refused in B's worktree" "$(ed A Edit "$WT" "$WT/a.txt")"
