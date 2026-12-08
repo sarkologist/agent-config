@@ -11,7 +11,8 @@
 # Run it in any checkout or worktree of the project. The slot is $TEST_SLOT_ROOT (default
 # ~/test-slots)/<name of the project's main checkout>: a copy of the commit, never a checkout, so
 # nothing anyone does in a checkout reaches it. A project has a slot once something was put there
-# (`release` alone makes one holding the default branch).
+# (`release` alone makes one holding the default branch). .test-slot-owner in it names the project;
+# a folder without it is never replaced. To give the slot up, delete the folder.
 #
 # While one session's test is in the slot, another session's put or release is refused. It ends only
 # when the user says so, not after a time: --take is for then, when the session that put it is gone.
@@ -26,8 +27,9 @@
 #     build. A default-branch build shows nothing unless so. No label at all: reload too.
 #
 # Stop hook: keeps the slot current, for sessions in a project that has one.
-#   Free, and the default branch has moved on (as last fetched): puts it there and tells the user.
-#   Holding this session's test, and its branch has moved on or was merged: tells the session, once.
+#   Free, and the default branch has moved on (as last fetched): puts it there and tells the user. Each
+#   commit is tried once; if it fails, the user is told, and `release` tries again.
+#   Holding this session's test, and its branch has moved on, was merged or is gone: tells the session, once.
 #
 # State: $TEST_SLOT_STATE (default ~/.claude/state/test-slots)/<name>/state.json:
 #   {repo, kind, ref, commit, label, session, at}
@@ -37,7 +39,7 @@ STATE=${TEST_SLOT_STATE:-$HOME/.claude/state/test-slots}
 BUILD=scripts/test-slot-build
 
 die() { echo "test-slot: $*" >&2; exit 1; }
-for c in jq git tar; do command -v $c >/dev/null 2>&1 || die "$c not found"; done
+for c in jq git tar perl; do command -v $c >/dev/null 2>&1 || die "$c not found"; done
 
 # project DIR -> sets MAIN (the main checkout), NAME, SLOT, DIR_, FILE; fails outside a repository
 project() {
@@ -62,33 +64,35 @@ default_ref() {
   return 1
 }
 
-# One at a time: a put and the hook's refresh would otherwise swap the folder under each other.
+# The slot is there, and this project's.
+owned() { [ -d "$SLOT" ] && [ ! -L "$SLOT" ] && [ ! -e "$SLOT/.git" ] && [ "$(cat "$SLOT/.test-slot-owner" 2>/dev/null)" = "$MAIN" ]; }
+
+# One at a time: a put and the hook's refresh would otherwise swap the folder under each other. The
+# lock is on the open file, so it goes with this process, however that ends.
 lock() {
-  local pid
   mkdir -p "$DIR_" "$ROOT" || return 1
-  if ! mkdir "$DIR_/lock" 2>/dev/null; then
-    pid=$(cat "$DIR_/lock/pid" 2>/dev/null)
-    [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null || return 1
-    rm -f "$DIR_/lock/pid"; rmdir "$DIR_/lock" 2>/dev/null; mkdir "$DIR_/lock" 2>/dev/null || return 1
-  fi
-  echo $$ > "$DIR_/lock/pid"
-  trap 'rm -f "$DIR_/lock/pid"; rmdir "$DIR_/lock" 2>/dev/null; [ -n "$NEW" ] && rm -rf "${NEW:?}"' EXIT
+  exec 9>>"$DIR_/lock" || return 1
+  perl -e 'use Fcntl ":flock"; open(my $f, ">>&=", 9) or exit 1; flock($f, LOCK_EX | LOCK_NB) or exit 1' || return 1
+  trap 'rm -rf "${ROOT:?}/.work/${NAME:?}"' EXIT   # (names don't start with a dot)
 }
 
-# label_extension DIR LABEL KIND: the label in an extension's name and on its pages
+# label_extension DIR LABEL KIND: the label in an extension's name and on the pages it runs on
 label_extension() {
   local m=$1/manifest.json
   jq --arg l "$2" '
     .name = "\(.name) [\($l)]"
-    | if (.content_scripts // []) == [] then . else
-        .content_scripts += [{matches: ([.content_scripts[].matches[]?] | unique), js: ["test-slot-label.js"], css: ["test-slot-label.css"], run_at: "document_end"}]
+    | .content_scripts as $own
+    | if ($own // []) == [] then . else
+        .content_scripts += ([$own[] | with_entries(select(.key | IN("matches", "exclude_matches", "include_globs", "exclude_globs")))] | unique
+          | map(. + {js: ["test-slot-label.js"], css: ["test-slot-label.css"], run_at: "document_end"}))
       end' "$m" > "$m.new" && mv "$m.new" "$m" || return 1
   printf ':root { --test-slot-label: %s; }\n' "$(jq -n --arg l "$2" '$l')" > "$1/test-slot-label.css"
   {
-    printf 'const testSlot = %s;\n' "$(jq -nc --arg l "$2" --arg k "$3" '{label: $l, kind: $k}')"
+    printf 'var testSlot = %s;\n' "$(jq -nc --arg l "$2" --arg k "$3" '{label: $l, kind: $k}')"
     cat <<'JS'
 // Which build this is (test-slot.sh in agent-config), in a corner of the page.
 (() => {
+  if (document.getElementById('test-slot-label')) return;
   const { label, kind } = testSlot;
   const api = typeof browser === 'object' ? browser : chrome;
   const manifest = (api.runtime.getManifest().name.match(/\[([^\]]*)\]$/) || [])[1];
@@ -105,36 +109,51 @@ JS
   } > "$1/test-slot-label.js"
 }
 
-# fill KIND REF COMMIT SESSION: build COMMIT and swap it into the slot; the caller holds the lock
+# fill KIND REF COMMIT SESSION: build COMMIT and swap it into the slot; the caller holds the lock.
+# Sets LABEL, and WHERE the user sees it.
 fill() {
-  local kind=$1 ref=$2 commit=$3 session=$4 label short def script old
+  local kind=$1 ref=$2 commit=$3 session=$4 label short def work new
   short=$(g rev-parse --short "$commit") || return 1
   label=${ref:+${ref#origin/} }$short
-  if [ -e "$SLOT" ] && [ ! -f "$FILE" ]; then echo "test-slot: $SLOT exists but isn't a slot; move it away" >&2; return 1; fi
-  if [ -f "$FILE" ] && [ "$(get repo)" != "$MAIN" ]; then
-    echo "test-slot: $SLOT is the slot of $(get repo), another project of the same name" >&2; return 1
+  if [ -e "$SLOT" ] || [ -L "$SLOT" ]; then
+    owned || { echo "test-slot: $SLOT isn't a test slot of $MAIN (perhaps another project of the same name has it); not touching it" >&2; return 1; }
   fi
-  NEW=$(mktemp -d "$ROOT/.$NAME.XXXXXX") || return 1
-  chmod 755 "$NEW"
-  ( set -o pipefail; g archive "$commit" | tar -x -f - -C "$NEW" ) || { echo "test-slot: could not copy $label" >&2; return 1; }
-  def=$(default_ref)
-  script=$DIR_/build
-  if g show "$commit:$BUILD" > "$script" 2>/dev/null || { [ -n "$def" ] && g show "$def:$BUILD" > "$script" 2>/dev/null; }; then
-    chmod +x "$script"
-    ( cd "$NEW" && TEST_SLOT_LABEL=$label TEST_SLOT_KIND=$kind "$script" </dev/null ) || {
+  work=${ROOT:?}/.work/${NAME:?} new=$work/new
+  rm -rf "$work" && mkdir -p "$new" || return 1
+  ( set -o pipefail; g archive "$commit" | tar -x -f - -C "$new" ) || { echo "test-slot: could not copy $label" >&2; return 1; }
+  if [ ! -f "$new/$BUILD" ] && def=$(default_ref) && g cat-file -e "$def:$BUILD" 2>/dev/null; then
+    mkdir -p "$new/${BUILD%/*}" && g show "$def:$BUILD" > "$new/$BUILD" || return 1
+  fi
+  if [ -f "$new/$BUILD" ]; then
+    chmod +x "$new/$BUILD"
+    ( cd "$new" && TEST_SLOT_LABEL=$label TEST_SLOT_KIND=$kind "./$BUILD" </dev/null 9>&- ) || {
       echo "test-slot: $BUILD failed for $label; the slot is as it was" >&2; return 1; }
-  elif jq -e '.manifest_version and .name' "$NEW/manifest.json" >/dev/null 2>&1; then
-    label_extension "$NEW" "$label" "$kind" || { echo "test-slot: could not label $label" >&2; return 1; }
+    WHERE="where $BUILD shows it"
+  elif [ -f "$new/manifest.json" ] && ! jq -e . "$new/manifest.json" >/dev/null 2>&1; then
+    echo "test-slot: can't read manifest.json of $label (comments in it?), so can't label it; the slot is as it was. $BUILD could build it." >&2; return 1
+  elif jq -e 'type == "object" and .manifest_version and .name' "$new/manifest.json" >/dev/null 2>&1; then
+    label_extension "$new" "$label" "$kind" || { echo "test-slot: could not label $label" >&2; return 1; }
+    WHERE="in the extension's name"
+    jq -e '(.content_scripts // []) != []' "$new/manifest.json" >/dev/null && WHERE="in the bottom left corner of the pages it runs on"
   else
-    printf '%s\n' "$label" > "$NEW/TEST-SLOT.txt"
+    printf '%s\n' "$label" > "$new/TEST-SLOT.txt" || return 1
+    WHERE="only in TEST-SLOT.txt, nowhere on screen"
   fi
-  old=$ROOT/.$NAME.old.$$
-  if [ -e "$SLOT" ]; then mv "$SLOT" "$old" || return 1; fi
-  if ! mv "$NEW" "$SLOT"; then [ -e "$old" ] && mv "$old" "$SLOT"; return 1; fi
-  NEW=
-  rm -rf "${old:?}"
+  printf '%s\n' "$MAIN" > "$new/.test-slot-owner" || return 1
   jq -n --arg repo "$MAIN" --arg kind "$kind" --arg ref "$ref" --arg commit "$commit" --arg label "$label" --arg session "$session" \
-    --argjson at "$(date +%s)" '$ARGS.named' > "$FILE.new" && mv "$FILE.new" "$FILE" || return 1
+    --argjson at "$(date +%s)" '$ARGS.named' > "$FILE.new" || return 1
+  # The slot and its state change together, or neither does.
+  FIRST=1
+  if [ -e "$SLOT" ]; then FIRST=0; mv "$SLOT" "$work/old" || return 1; fi
+  if ! mv "$new" "$SLOT"; then
+    [ $FIRST = 1 ] || mv "$work/old" "$SLOT"
+    return 1
+  fi
+  if ! mv -f "$FILE.new" "$FILE"; then
+    mv "$SLOT" "$work/undone"; [ $FIRST = 1 ] || mv "$work/old" "$SLOT"
+    echo "test-slot: could not write $FILE; the slot is as it was" >&2; return 1
+  fi
+  rm -f "$DIR_/tried"
   LABEL=$label
 }
 
@@ -144,51 +163,59 @@ ago() {
 }
 
 # Another session's test is in the slot.
-held() { [ -f "$FILE" ] && [ "$(get kind)" = test ] && [ "$(get session)" != "$ME" ]; }
+held() { owned && [ -f "$FILE" ] && [ "$(get kind)" = test ] && [ "$(get session)" != "$ME" ]; }
 refuse_held() {
   die "session $(get session) put \"$(get label)\" in $SLOT $(ago "$(get at)") and the user may still be testing it. Ask the user. Once they say they are done with it, run this again with --take."
 }
 
 # The hook stays silent, and lets the session stop, whatever goes wrong.
 hook() {
-  local data cwd def tip ref commit why stamp
+  local data cwd def tip now ref commit why stamp tried
   data=$(cat)
   cwd=$(printf '%s' "$data" | jq -r '.cwd // ""' 2>/dev/null)
   ME=$(printf '%s' "$data" | jq -r '.session_id // ""' 2>/dev/null)
-  [ -n "$cwd" ] && [ -n "$ME" ] && project "$cwd" && [ -f "$FILE" ] && [ "$(get repo)" = "$MAIN" ] || exit 0
+  [ -n "$cwd" ] && [ -n "$ME" ] && project "$cwd" && [ -f "$FILE" ] && owned || exit 0
   def=$(default_ref) && tip=$(g rev-parse "$def^{commit}" 2>/dev/null) || exit 0
   commit=$(get commit) ref=$(get ref)
 
   if [ "$(get kind)" = default ]; then
-    [ "$commit" != "$tip" ] || exit 0
+    tried=$(cat "$DIR_/tried" 2>/dev/null)
+    [ "$commit" != "$tip" ] && [ "$tried" != "$tip told" ] || exit 0
     lock || exit 0
-    [ "$(get kind)" = default ] || exit 0   # (a put came first)
-    if fill default "$def" "$tip" "" > "$DIR_/log" 2>&1; then
-      jq -nc --arg m "The test slot $SLOT now holds $(get label). Reload it where you use it." '{systemMessage: $m}'
-    elif [ "$(cat "$DIR_/failed" 2>/dev/null)" != "$tip" ]; then   # once per commit
-      echo "$tip" > "$DIR_/failed"
-      jq -nc --arg m "The test slot $SLOT still holds $(get label): updating it to $def failed. $(tail -n 3 "$DIR_/log")" '{systemMessage: $m}'
+    [ "$(get kind)" = default ] && [ "$(get commit)" != "$tip" ] || exit 0   # (a put or another hook came first)
+    if [ "$(cat "$DIR_/tried" 2>/dev/null)" = "$tip" ]; then echo "It was cut short (the hook's timeout?)." > "$DIR_/log"
+    else
+      echo "$tip" > "$DIR_/tried" || exit 0
+      if fill default "$def" "$tip" "" > "$DIR_/log" 2>&1; then
+        jq -nc --arg m "The test slot $SLOT now holds $LABEL. Reload it where you use it." '{systemMessage: $m}'
+        exit 0
+      fi
     fi
+    echo "$tip told" > "$DIR_/tried"
+    jq -nc --arg m "The test slot $SLOT still holds $(get label): updating it to $def failed. $(tail -n 3 "$DIR_/log")" '{systemMessage: $m}'
     exit 0
   fi
 
   [ "$(get session)" = "$ME" ] || exit 0
   [ "$(printf '%s' "$data" | jq -r '.stop_hook_active // false')" = true ] && exit 0
-  why=
   if g merge-base --is-ancestor "$commit" "$tip" 2>/dev/null; then
-    why="is merged into $def. If the user is done testing it, run \`test-slot.sh release\`"
-  elif [ -n "$ref" ] && tip=$(g rev-parse -q --verify "refs/heads/$ref^{commit}") && [ "$tip" != "$commit" ]; then
+    now=merged why="is merged into $def. If the user is done testing it, run \`test-slot.sh release\`"
+  elif [ -z "$ref" ]; then exit 0
+  elif ! now=$(g rev-parse -q --verify "refs/heads/$ref^{commit}"); then
+    now=gone why="is of a branch that is gone, merged perhaps. If the user is done testing it, run \`test-slot.sh release\`"
+  elif [ "$now" != "$commit" ]; then
     why="is behind its branch. If the user is to test the new commits, run \`test-slot.sh put $ref\` and tell them to reload"
+  else exit 0
   fi
-  [ -n "$why" ] || exit 0
   stamp=$DIR_/told
-  [ "$(cat "$stamp" 2>/dev/null)" = "$ME $commit $tip" ] && exit 0
-  echo "$ME $commit $tip" > "$stamp"
+  [ "$(cat "$stamp" 2>/dev/null)" = "$ME $commit $now" ] && exit 0
+  echo "$ME $commit $now" > "$stamp" || exit 0
   jq -nc --arg r "test-slot: $(get label), which you put in $SLOT, $why. Otherwise leave it." '{decision: "block", reason: $r}'
   exit 0
 }
 
-NEW= LABEL=
+LABEL= WHERE= FIRST=0
+first_time() { [ $FIRST = 0 ] || echo "The slot is new: the user has to load $SLOT, once, in the browser or app they test in, in place of the folder it loads now."; }
 cmd=${1:-}; [ $# -gt 0 ] && shift
 [ "$cmd" = hook ] && hook
 
@@ -207,7 +234,7 @@ ME=${TEST_SLOT_SESSION:-${CLAUDE_CODE_SESSION_ID:-$(git rev-parse --show-topleve
 
 case $cmd in
   status)
-    [ -f "$FILE" ] || { echo "$NAME has no test slot yet"; exit 0; }
+    owned && [ -f "$FILE" ] || { echo "$NAME has no test slot yet"; exit 0; }
     if [ "$(get kind)" = test ]; then who="being tested, put there by session $(get session)"; [ "$(get session)" = "$ME" ] && who="$who (this one)"
     else who="free"; fi
     echo "$SLOT: $(get label), $who, $(ago "$(get at)")" ;;
@@ -225,7 +252,8 @@ case $cmd in
     held && [ $take = 0 ] && refuse_held
     fill test "$ref" "$commit" "$ME" || exit 1
     echo "$SLOT now holds $LABEL, for this session's test."
-    echo "Tell the user to reload it, the label they should see ($LABEL), and what to try. When they are done: test-slot.sh release" ;;
+    first_time
+    echo "Tell the user to reload it, the label they should see ($LABEL, $WHERE), and what to try. When they are done: test-slot.sh release" ;;
 
   release)
     lock || die "another put or release is running; try again"
@@ -233,5 +261,6 @@ case $cmd in
     g remote get-url origin >/dev/null 2>&1 && { g fetch -q origin || echo "test-slot: could not fetch; using origin as last fetched" >&2; }
     def=$(default_ref) || die "can't tell the default branch"
     fill default "$def" "$(g rev-parse "$def^{commit}")" "" || exit 1
-    echo "$SLOT is free and holds $LABEL. Tell the user to reload it." ;;
+    echo "$SLOT is free and holds $LABEL. Tell the user to reload it."
+    first_time ;;
 esac
