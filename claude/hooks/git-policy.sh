@@ -546,8 +546,10 @@ slug() {
   SLUG=$(printf '%s/%s' "$o" "$r" | tr '[:upper:]' '[:lower:]')
 }
 
+RSC_DIR=() RSC=()   # what remote_slugs found, by directory
 remote_slugs() {  # remote_slugs DIR -> RS (owner/repo of each remote's URLs, insteadOf applied, one per line)
-  local n u
+  local n u i
+  for i in "${!RSC_DIR[@]}"; do [ "${RSC_DIR[i]}" = "$1" ] && { RS=${RSC[i]}; return; }; done
   RS=
   for n in $(git -C "$1" remote 2>/dev/null); do
     while IFS= read -r u; do
@@ -556,6 +558,7 @@ remote_slugs() {  # remote_slugs DIR -> RS (owner/repo of each remote's URLs, in
 $(git -C "$1" remote get-url --all "$n" 2>/dev/null; git -C "$1" remote get-url --push --all "$n" 2>/dev/null)
 EOF
   done
+  i=${#RSC_DIR[@]}; RSC_DIR[i]=$1 RSC[i]=$RS
 }
 
 SL_LOADED= NSL=0
@@ -575,64 +578,73 @@ slug_hit() {  # slug_hit OWNER/REPO -> 0 and HIT_TOP if a remote of an allowlist
   return 1
 }
 
+unk() {  # unk TEXT -> UT: TEXT with each $name, ${...} and $1 replaced by UNK
+  local b='\$\{[^{}]*\}' v='\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*#?!$-])'
+  UT=$1
+  while [[ $UT =~ $b ]] || [[ $UT =~ $v ]]; do
+    UT=${UT%%"${BASH_REMATCH[0]}"*}$UNK${UT#*"${BASH_REMATCH[0]}"}
+  done
+}
+
+# gh_repos -> GR: the GH_REPO values gh may see, one per line; GC: 1 if it may see none, and so use
+# the repository of the current directory
+gh_repos() {
+  local re='(unset|-u|--unset)[^;&|'$NL']*GH_REPO|GH_REPO=(""|'"''"')?([[:space:];&|)]|$)'
+  GC=0
+  if [ -n "$SEG_GHREPO" ]; then GR=$SEG_GHREPO
+  else
+    GR=$GHREPO_EXP$NL$GHREPO_SURE
+    [ -n "$GHREPO_SURE" ] || GC=1
+  fi
+  [[ $CMD =~ $re ]] && GC=1   # the script clears GH_REPO somewhere
+}
+
 # repo_hit TARGET -> 0 and HIT_TOP, HIT_WHAT if gh, told to act on TARGET, acts on an allowlisted
 # repository; 2 if TARGET is text the parser cannot know. TARGET is a -R value or URL, or empty for
 # gh's default: GH_REPO, else the repository of the current directory (allowlisted itself, or another
 # clone whose remote is an allowlisted one). Every remote of an allowlisted checkout counts, forks
 # included: refusing too much errs safe.
 repo_hit() {
-  local t=$1 s rc
-  [ -n "$t" ] || t=$SEG_GHREPO
-  if [ -z "$t" ]; then
-    if [ -n "$GHREPO_EXP" ] && [ "$GHREPO_EXP" != "$GHREPO_SURE" ]; then
-      repo_hit "$GHREPO_EXP"; rc=$?
-      [ $rc = 1 ] || return $rc
-    fi
-    t=$GHREPO_SURE
-  fi
+  local t=$1 s rc=1
   if [ -n "$t" ]; then
     case $t in *"$UNK"*|*'$'*) return 2 ;; esac
     slug "$t" && slug_hit "$SLUG" && { HIT_WHAT=$SLUG; return 0; }
     return 1
   fi
-  repo_info "$CURDIR" || return 1
+  gh_repos
+  for t in $GR; do
+    repo_hit "$t"
+    case $? in 0) return 0 ;; 2) rc=2 ;; esac
+  done
+  [ $GC = 1 ] && repo_info "$CURDIR" || return $rc
   is_allowlisted "$RI_CDIR" && { HIT_TOP=$RI_TOP HIT_WHAT=$RI_TOP; return 0; }
   remote_slugs "$CURDIR"
   for s in $RS; do slug_hit "$s" && { HIT_WHAT=$s; return 0; }; done
-  return 1
+  return $rc
 }
 
 # api_repo_hit OWNER REPO -> as repo_hit, for gh api's repos/OWNER/REPO, where either may be a
 # placeholder ({owner}, :owner, {repo}, :repo) that gh fills from GH_REPO or the current directory
 api_repo_hit() {
-  local o=$1 r=$2 po=0 pr=0 s c t rc
+  local o=$1 r=$2 po=0 pr=0 s c t rc=1 all=
   case $o in '{owner}'|:owner) po=1 ;; esac
   case $r in '{repo}'|:repo) pr=1 ;; esac
-  [ $po = 0 ] && [ $pr = 0 ] && { repo_hit "$o/$r"; return; }
-  t=$SEG_GHREPO
-  if [ -z "$t" ]; then
-    if [ -n "$GHREPO_EXP" ] && [ "$GHREPO_EXP" != "$GHREPO_SURE" ]; then
-      SEG_GHREPO=$GHREPO_EXP; api_repo_hit "$o" "$r"; rc=$?; SEG_GHREPO=
-      [ $rc = 1 ] || return $rc
-    fi
-    t=$GHREPO_SURE
-  fi
-  if [ -n "$t" ]; then
-    case $t in *"$UNK"*|*'$'*) return 2 ;; esac
-    slug "$t" || return 1
-    RS=$SLUG
-  else
-    repo_info "$CURDIR" || return 1
-    [ $po = 1 ] && [ $pr = 1 ] && is_allowlisted "$RI_CDIR" && { HIT_TOP=$RI_TOP HIT_WHAT=$RI_TOP; return 0; }
-    remote_slugs "$CURDIR"
-  fi
-  for c in $RS; do
-    s=$o/$r
-    [ $po = 1 ] && s=${c%%/*}/${s#*/}
-    [ $pr = 1 ] && s=${s%%/*}/${c#*/}
+  case $po$pr in
+    00) repo_hit "$o/$r"; return ;;
+    11) repo_hit ""; return ;;
+  esac
+  case $o$r in *"$UNK"*|*'$'*) return 2 ;; esac
+  gh_repos
+  for t in $GR; do
+    case $t in *"$UNK"*|*'$'*) rc=2; continue ;; esac
+    slug "$t" && all=$all$SLUG$NL
+  done
+  [ $GC = 1 ] && repo_info "$CURDIR" && { remote_slugs "$CURDIR"; all=$all$RS; }
+  for c in $all; do
+    if [ $po = 1 ]; then s=${c%%/*}/$r; else s=$o/${c#*/}; fi
     slug "$s" && slug_hit "$SLUG" && { HIT_WHAT=$SLUG; return 0; }
   done
-  return 1
+  return $rc
 }
 
 is_cloud() {
@@ -991,7 +1003,9 @@ merge_unknown() {
 # whichever way gh is pointed at it: -R/--repo (also bundled, -sR x), a pull request URL, GH_REPO
 # or the current directory. --disable-auto only cancels a merge.
 gh_merge() {
-  local t nx= tg= emp= cl k ch rc u='^[Hh][Tt][Tt][Pp][Ss]?://[^/]+/[^/]+/[^/]+/pull/[0-9]+'
+  local t nx= tg= emp= cl k ch rc
+  # a pull request URL, of which the host, owner/repo or number may be unknown: group 2 is owner/repo
+  local u="^([Hh][Tt][Tt][Pp][Ss]?://[^/]+|[^/]*$UNK[^/]*)/([^/]+/[^/]+|[^/]*$UNK[^/]*)/pull/[0-9$UNK]" v="^([Hh][Tt][Tt][Pp][Ss]?://)?$UNK/pull/[0-9$UNK]"
   for t; do
     case $nx in
       R) tg=$tg$t$NL; [ -n "$t" ] || emp=1; nx=; continue ;;
@@ -1013,7 +1027,11 @@ gh_merge() {
           esac
           k=$((k+1))
         done ;;
-      *) [[ $t =~ $u ]] && tg=$tg${BASH_REMATCH[0]%/pull/*}$NL ;;
+      *)
+        unk "$t"
+        if [[ $UT =~ $u ]]; then tg=$tg${BASH_REMATCH[2]}$NL
+        elif [[ $UT =~ $v ]]; then tg=$tg$UNK$NL
+        fi ;;
     esac
   done
   # an empty -R means gh's default, like none
@@ -1039,6 +1057,8 @@ gh_merge() {
 gh_api() {
   local t m= f=0 ep= txt= nx= o r rc
   local re='^repos/([^/]+)/([^/]+)/(pulls/[^/]+/merge|merges)$' rid='^repositories/[^/]+/(pulls/[^/]+/merge|merges)$'
+  # unknown parts may hold several path components: repos/$REPO/pulls/1/merge, $PR_URL/merge
+  local ru="^(repos/.*)?$UNK((.*/)?(pulls/[^/]+/merge|merges)|(.*/$UNK)?/merge)\$"
   for t; do
     if [ -n "$nx" ]; then
       case $nx in
@@ -1049,7 +1069,6 @@ gh_api() {
     fi
     case $t in
       -X|--method) nx=m ;;
-      -X*) m=${t#-X} ;;
       --method=*) m=${t#--method=} ;;
       -f|--raw-field) nx=f ;;
       -F|--field) nx=F ;;
@@ -1063,12 +1082,14 @@ gh_api() {
       *) [ -z "$ep" ] && ep=$t ;;
     esac
   done
-  ep=$(printf '%s' "$ep" | tr '[:upper:]' '[:lower:]')
+  unk "$ep"
+  ep=$(printf '%s' "$UT" | tr '[:upper:]' '[:lower:]')
   [[ $ep =~ ^[a-z][a-z0-9+.-]*://[^/]*(.*)$ ]] && ep=${BASH_REMATCH[1]}
   while [ "${ep#/}" != "$ep" ]; do ep=${ep#/}; done
   ep=${ep#api/v3/}; ep=${ep#api/}
   ep=${ep%%[?#]*}
   while [ "${ep%/}" != "$ep" ]; do ep=${ep%/}; done
+  case $ep in "$UNK"/repos/*|"$UNK"/repositories/*|"$UNK"/graphql) ep=${ep#*/} ;; esac   # $GITHUB_API_URL/repos/…
   if [ "$ep" = graphql ]; then
     case $txt$NL$CMD in
       *mergePullRequest*|*enablePullRequestAutoMerge*|*enqueuePullRequest*|*mergeBranch*)
@@ -1079,11 +1100,16 @@ gh_api() {
   m=$(printf '%s' "$m" | tr '[:lower:]' '[:upper:]')
   [ -n "$m" ] || { [ $f = 1 ] && m=POST || m=GET; }
   case $m in GET|HEAD) return ;; esac
-  case $ep in *"$UNK"*|*'$'*)
-    case $ep in repos/*/*/*|repositories/*) ;; *) merge_unknown "gh api $m with an endpoint the hook cannot read"; return ;; esac ;;
+  case $ep in
+    '') ;;
+    *[!/$UNK]*) ;;
+    *) merge_unknown "gh api $m with an endpoint the hook cannot read"; return ;;
   esac
   [[ $ep =~ $rid ]] && { merge_unknown "gh api $m repositories/ID/${BASH_REMATCH[1]}"; return; }
-  [[ $ep =~ $re ]] || return
+  if ! [[ $ep =~ $re ]]; then
+    [[ $ep =~ $ru ]] && merge_unknown "gh api $m on a merge endpoint"
+    return
+  fi
   o=${BASH_REMATCH[1]} r=${BASH_REMATCH[2]} t=${BASH_REMATCH[3]}
   api_repo_hit "$o" "$r"; rc=$?
   case $rc in
@@ -1129,9 +1155,9 @@ DIRS=$BASE
 CURDIR=$BASE
 DSN=0
 # GH_REPO: SEG_GHREPO is this segment's own; GHREPO_SURE the one inherited from outside the script;
-# GHREPO_EXP the last one set in the script. That may have been in a branch that did not run or in a
-# subshell, so it is checked in addition to GHREPO_SURE (or the current directory), not instead.
-SEG_GHREPO= GHREPO_EXP=$GH_REPO GHREPO_SURE=$GH_REPO
+# GHREPO_EXP each one set in the script, one per line. Those may be in a branch that did not run or in
+# a subshell, so they are checked in addition to GHREPO_SURE (or the current directory), not instead.
+SEG_GHREPO= GHREPO_EXP= GHREPO_SURE=$GH_REPO
 SKIPB=
 NINH=0   # scripts read so far from text that an outer command put on an fd
 
@@ -1226,7 +1252,7 @@ recurse() {  # recurse STRING LEVEL: run the parser on a nested shell string
   local s0=$NS sds=$DIRS sl=$LIN sg=$SEG_GHREPO ge=$GHREPO_EXP gs=$GHREPO_SURE
   [ "$2" -ge 4 ] && return
   tokenize "$1" || return
-  [ -n "$sg" ] && GHREPO_EXP=$sg GHREPO_SURE=$sg   # GH_REPO=x bash -c '…': for the nested script only
+  [ -n "$sg" ] && GHREPO_EXP= GHREPO_SURE=$sg   # GH_REPO=x bash -c '…': for the nested script only
   process_segs "$s0" "$NS" $(($2 + 1))
   SEG_GHREPO=$sg
   [ -n "$sg" ] && GHREPO_EXP=$ge GHREPO_SURE=$gs
@@ -1477,7 +1503,7 @@ process_segs() {  # process_segs FIRST END LEVEL
     [ -n "$closed" ] && group_stdin
     if [ $i -ge $nw ]; then
       # a bare GH_REPO=x counts as exported, since export GH_REPO may follow
-      [ -n "$SEG_GHREPO" ] && GHREPO_EXP=$SEG_GHREPO
+      [ -n "$SEG_GHREPO" ] && GHREPO_EXP=$GHREPO_EXP$NL$SEG_GHREPO
       if [ $ex = 1 ]; then   # exec with only redirections: they last (a cleared fd may be a subshell's, so keep it)
         [ "${IN[0]}" = "${EIN[0]}" ] || run_fd 0 "$lvl"   # a shell reading its script from stdin goes on there
         for fd in "${!IN[@]}"; do [ -n "${IN[fd]}" ] && EIN[fd]=${IN[fd]}; done
@@ -1499,7 +1525,7 @@ process_segs() {  # process_segs FIRST END LEVEL
         [ -z "$wrap" ] && [ ${#args[@]} -le 1 ] && [ ${#W[@]} = 0 ] && next_is fi else elif || continue
         # the branch ends here, unless the exit itself is conditional (`a || exit`)
         case ${SP[si-1]}:${w[0]} in 1:*|*:then|*:else) DIRS= ;; esac ;;
-      export|declare|typeset|local|readonly) for nx in "${args[@]}"; do case $nx in GH_REPO=*) GHREPO_EXP=${nx#GH_REPO=} ;; esac; done ;;
+      export|declare|typeset|local|readonly) for nx in "${args[@]}"; do case $nx in GH_REPO=*) GHREPO_EXP=$GHREPO_EXP$NL${nx#GH_REPO=} ;; esac; done ;;
       bash|sh|zsh|dash|ksh|mksh|ash|yash|posh|source|.|eval) run_shell ;;
       *)
         dedupe "$LIN" "$DIRS"; g0=$GITCMDS d=$UNI
