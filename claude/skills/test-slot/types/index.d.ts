@@ -14,21 +14,16 @@ export type Test = {
   here: boolean
   /** Put there by this session. */
   mine: boolean
-  /** The default branch, and whether the test is in it, as last fetched. */
+  /** The default branch, which the slot goes back to. */
   base: string
-  merged: boolean
 }
-
-/** The tests the user pressed Free slot on, by id: asked whether they mean it, or being freed. */
-export type Pressed = Record<string, 'ask' | 'free'>
 
 declare module 'claude-code' {
   interface PluginState {
     'test-slot': {
       tests: Shaped<Test[]>
-      pressed: Pressed
-      /** This session's tests the user was told about; null before the first look. */
-      told: string[] | null
+      /** The tests being freed, by id. */
+      freeing: string[]
     }
   }
 }

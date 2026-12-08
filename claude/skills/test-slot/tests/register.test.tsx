@@ -16,7 +16,6 @@ const TEST: Test = {
   here: true,
   mine: true,
   base: 'origin/main',
-  merged: false,
 }
 const BAND = {
   plugin: 'test-slot',
@@ -43,7 +42,6 @@ const world = (on: On, start: Test[]) => {
     releasing: undefined as Promise<void> | undefined,
     runs: [] as string[][],
     envs: [] as unknown[],
-    notes: [] as string[],
     toasts: [] as string[],
     set(next: Test[]) {
       slot.tests = next
@@ -70,10 +68,6 @@ const world = (on: On, start: Test[]) => {
     if (slot.fails) return answer(1, '', slot.fails)
     slot.set([])
     return answer(0, '')
-  })
-  on('ui.notify', (_, e) => {
-    slot.notes.push(e.text)
-    return { value: { isSent: true, channel: 'client' } }
   })
   on('ui.toast', (_, e) => {
     slot.toasts.push(e.text ?? '')
@@ -113,20 +107,17 @@ test("another session's test is named by its title; one in another project is no
   await ui.unmount()
 })
 
-test('a test this session puts in is notified once; what was there before, and others, are not', async ($, on) => {
+test('a test put in later shows within seconds', async ($, on) => {
   const clock = mock.clock(on)
-  const slot = world(on, [TEST])
+  const slot = world(on, [])
   await $.session.start(START)
   await clock.advance(10_000)
-  expect(slot.notes).toEqual([])
+  slot.set([TEST])
+  await clock.advance(5_000)
 
-  slot.set([{ ...TEST, id: '2', label: 'my-branch def5678' }])
-  await clock.advance(120_000)
-  expect(slot.notes).toEqual(['my-branch def5678 is ready to test. Reload it first.'])
-
-  slot.set([{ ...TEST, id: '3', mine: false }])
-  await clock.advance(10_000)
-  expect(slot.notes).toHaveLength(1)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /my-branch/ })).toBeDefined()
+  await ui.unmount()
 })
 
 test('a free slot shows nothing, and no process runs while nothing changes', async ($, on) => {
@@ -143,52 +134,31 @@ test('a free slot shows nothing, and no process runs while nothing changes', asy
   await ui.unmount()
 })
 
-test('pressed, and merged: freed at once, that test and no other', async ($, on) => {
+test('one press frees it, that test and no other', async ($, on) => {
   const clock = mock.clock(on)
   const slot = world(on, [TEST])
   await $.session.start(START)
   await clock.settle()
-  slot.tests = [{ ...TEST, merged: true }] // merged since the last look
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  await ui.press({ key: `start ${TEST.id}` })
+  await ui.press({ key: `free ${TEST.id}` })
   expect(slot.runs).toContainEqual(['release', '--of', TEST.id])
   expect(slot.toasts).toEqual(["ext's test slot is free. Reload it to go back to origin/main."])
   expect(await ui.find({ type: 'Text', text: /test slot/ })).toBeUndefined()
   await ui.unmount()
 })
 
-test('pressed, not merged: asks first', async ($, on) => {
-  const clock = mock.clock(on)
-  const slot = world(on, [TEST])
-  await $.session.start(START)
-  await clock.settle()
-
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  const released = () => slot.runs.filter(([command]) => command === 'release').length
-  await ui.press({ key: `start ${TEST.id}` })
-  expect(await ui.find({ type: 'Text', text: /Not seen in origin\/main/ })).toBeDefined()
-  expect(released()).toBe(0)
-  await ui.press({ key: `keep ${TEST.id}` })
-  expect(await ui.find({ type: 'Text', text: /Not seen in origin\/main/ })).toBeUndefined()
-  expect(released()).toBe(0)
-  await ui.press({ key: `start ${TEST.id}` })
-  await ui.press({ key: `free ${TEST.id}` })
-  expect(released()).toBe(1)
-  await ui.unmount()
-})
-
 test('a slot that could not be freed says why, and the line stays', async ($, on) => {
   const clock = mock.clock(on)
-  const slot = world(on, [{ ...TEST, merged: true }])
+  const slot = world(on, [TEST])
   slot.fails = 'test-slot: another put or release is running; try again\n'
   await $.session.start(START)
   await clock.settle()
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  await ui.press({ key: `start ${TEST.id}` })
+  await ui.press({ key: `free ${TEST.id}` })
   expect(slot.toasts).toEqual(['Not freed. test-slot: another put or release is running; try again'])
-  expect(await ui.find({ key: `start ${TEST.id}` })).toBeDefined()
+  expect(await ui.find({ key: `free ${TEST.id}` })).toBeDefined()
   await ui.unmount()
 })
 
@@ -206,17 +176,16 @@ test('after /clear, which empties the values and changes the id, it looks again'
 
 test('a second press while it is being freed does nothing', async ($, on) => {
   const clock = mock.clock(on)
-  const slot = world(on, [{ ...TEST, merged: true }, { ...TEST, id: '2', name: 'other' }])
+  const slot = world(on, [TEST])
   let finish = () => {}
   slot.releasing = new Promise(resolve => (finish = resolve))
   await $.session.start(START)
   await clock.settle()
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  const first = ui.press({ key: `start ${TEST.id}` })
-  const second = ui.press({ key: `start ${TEST.id}` }).catch(() => undefined) // the button may be gone
+  const first = ui.press({ key: `free ${TEST.id}` })
+  const second = ui.press({ key: `free ${TEST.id}` }).catch(() => undefined) // the button may be gone
   await clock.settle()
-  await ui.press({ key: 'start 2' })
   finish()
   await Promise.all([first, second])
   expect(slot.runs.filter(([command]) => command === 'release')).toHaveLength(1)
@@ -226,13 +195,13 @@ test('a second press while it is being freed does nothing', async ($, on) => {
 
 test('only the end of a long failure is shown: the reason', async ($, on) => {
   const clock = mock.clock(on)
-  const slot = world(on, [{ ...TEST, merged: true }])
+  const slot = world(on, [TEST])
   slot.fails = `${'noise\n'.repeat(1000)}test-slot: the build failed\n`
   await $.session.start(START)
   await clock.settle()
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  await ui.press({ key: `start ${TEST.id}` })
+  await ui.press({ key: `free ${TEST.id}` })
   expect(slot.toasts).toEqual(['Not freed. noise noise test-slot: the build failed'])
   await ui.unmount()
 })

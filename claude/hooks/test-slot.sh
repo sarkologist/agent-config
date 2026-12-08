@@ -232,16 +232,15 @@ title() {
 
 # {dir, tests}: where the state files are, and each project's test. `here`: in the project of this folder.
 tests_json() {
-  local here= f def merged
+  local here= f def
   project "$PWD" && here=$MAIN
   for f in "$STATE"/*/state.json; do
     [ -f "$f" ] && [ "$(jq -r '.kind' "$f" 2>/dev/null)" = test ] && project "$(jq -r '.repo' "$f")" && [ "$FILE" = "$f" ] && owned || continue
-    merged=false def=$(default_ref) || def=
-    [ -n "$def" ] && g merge-base --is-ancestor "$(get commit)" "$def" 2>/dev/null && merged=true
-    jq -c --arg name "$NAME" --arg slot "$SLOT" --arg here "$here" --arg me "$ME" --arg base "$def" --argjson merged $merged \
+    def=$(default_ref) || def=
+    jq -c --arg name "$NAME" --arg slot "$SLOT" --arg here "$here" --arg me "$ME" --arg base "$def" \
       --arg title "$(title "$(get session)")" --arg since "$(since "$(get at)")" \
       '{id: "\(.at) \(.commit) \(.session)", name: $name, repo, slot: $slot, label, since: $since, title: $title,
-        here: (.repo == $here), mine: (.session == $me), base: $base, merged: $merged}' "$f"
+        here: (.repo == $here), mine: (.session == $me), base: $base}' "$f"
   done | jq -sc --arg dir "$STATE" '{dir: $dir, tests: .}'
 }
 
