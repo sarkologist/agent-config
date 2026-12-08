@@ -3,7 +3,7 @@
 #
 #   interview.sh run [--max N] [--reserve PCT] [--dry-run] [--no-pace]
 #       For each session named in the feedback log that has not been interviewed yet (first those
-#       where the user corrected the agent or rejected a tool call, then by number of entries):
+#       where the user corrected the agent, then rejected a tool call, then by number of entries):
 #       resume a fork of it (claude -p --resume ID --fork-session --no-session-persistence
 #       --strict-mcp-config --tools ""), so it answers with its full context while the original
 #       session is neither changed nor saved over, with no built-in tools and no MCP servers (settings
@@ -16,23 +16,28 @@
 #       (default 5) caps the interviews of one run; the rest wait.
 #       --dry-run lists what would be interviewed and books nothing.
 #   interview.sh scan [--days N]
-#       Reads the transcripts changed in the last N days (default 8), from where the last scan
-#       stopped, skipping those still active. Logs, as kind "signal", what no agent reports about
-#       itself: the user interrupting it, the user rejecting a tool call (each with what the user typed
-#       next), and runs of 5 or more failed tool calls. Writes everything the user typed, by session,
-#       to $STATE/scans/<date>-<time>.md, for the weekly task to spot corrections and flag them.
+#       Reads the transcripts changed since N days ago (default 8) or the last scan, if earlier, from
+#       where the last scan stopped, skipping those still active. In a transcript no scan has read
+#       yet, lines from before that point are skipped (so one touched in bulk is not read from its
+#       start); one skipped as active or unreadable keeps that point for the next scan. Logs, as kind
+#       "signal", what no agent reports about itself: the user interrupting it, the user rejecting a
+#       tool call (each with what the user typed next), and runs of 5 or more failed tool calls.
+#       Writes everything the user typed, by session, to $STATE/scans/<date>-<time>-<pid>.md, for the
+#       weekly task to spot corrections and flag them.
 #   interview.sh flag <session> "<what the user corrected>"
 #       Logs a "user correction" signal for that session, so the next run interviews it.
 #   interview.sh digest-input
-#       Prints the log entries and interview files that no digest has covered yet, and remembers
-#       that point for digest-done.
+#       Prints the "## Open" list of the latest digest in $STATE/digests, then the log entries and
+#       interview files that no digest has covered yet, and remembers that point for digest-done.
 #   interview.sh digest-done
-#       Marks everything the last digest-input printed as covered.
+#       Marks everything the last digest-input printed as covered. Refuses, keeping it pending, until
+#       a digest $STATE/digests/YYYY-MM-DD.md is written or rewritten; warns if it has no "## Open" list.
 #
 # Every session is interviewed once: $STATE/done records it as interviewed or no-transcript (a cloud
 # or Codex session, or one whose transcript is gone), or as failed, which is retried once in a
 # later run. Signals logged after a session's interview reach the digest uninterviewed.
-# $STATE/scanned records how many lines of each transcript a scan has read.
+# $STATE/scanned records how many lines of each transcript a scan has read; $STATE/last-scan when the
+# last complete scan started.
 #
 # Env: AGENT_FEEDBACK_LOG    the log (default ~/.claude/state/agent-feedback.jsonl)
 #      AGENT_FEEDBACK_STATE  state folder (default ~/.claude/state/agent-feedback)
@@ -84,10 +89,10 @@ cmd_run() {
   case $max in ''|*[!0-9]*) die "--max needs a number" ;; esac
   printf '%s' "$pct" | grep -Eq '^[0-9]+([.][0-9]+)?$' || die "--reserve needs a number"
 
-  # sessions where the user corrected the agent or rejected a tool call first, then by number of entries;
+  # sessions where the user corrected the agent first, then rejected a tool call, then by number of entries;
   # only plain ids (they become file names and arguments)
   local ids id t todo= ntodo=0 nactive=0 nmissing=0
-  ids=$(entries | jq -r --arg re "$ID_RE" 'select((.session // "") | test($re)) | "\(if .kind == "signal" and (.subject == "user correction" or .subject == "tool call rejected by the user") then 1000 else 1 end) \(.session)"' \
+  ids=$(entries | jq -r --arg re "$ID_RE" 'select((.session // "") | test($re)) | "\(if .kind != "signal" then 1 elif .subject == "user correction" then 1000 elif .subject == "tool call rejected by the user" then 100 else 1 end) \(.session)"' \
     | awk '{ n[$2] += $1 } END { for (s in n) print n[s], s }' | sort -k1,1rn -k2 | awk '{ print $2 }')
   for id in $ids; do
     is_done "$id" && continue
@@ -186,7 +191,8 @@ def ev:
       elif .type == "text" then (.text // "" | strings) | text_ev($m)
       else empty end
     end;
-[inputs | fromjson? // empty | select(type == "object")] as $all
+(if $cutoff == null then "" else $cutoff | todate end) as $c
+| [inputs | fromjson? // empty | select(type == "object") | select($c == "" or (.timestamp // "9" | tostring) >= $c)] as $all
 | [$all[] | ev] as $e
 | def next($i): first($e[$i + 1:][] | select(.k == "say") | .t) // "(nothing typed after it)";
   {says: [$e[] | select(.k == "say") | .t],
@@ -219,8 +225,13 @@ cmd_scan() {
   trap 'rm -rf "$STATE/scan.lock"' EXIT
   rm -f "$STATE"/scans/*.part "$STATE"/scans/*.signals "$STATE"/scans/*.scanned   # a killed scan's; redone below
   touch "$STATE/scanned"
-  local out f id start n sum cwd note kind n_streak skip nscan=0 nsig=0 nactive=0
-  out=$STATE/scans/$(date -u +%Y-%m-%d-%H%M%S).md
+  local out f id rec start n sum cwd note kind n_streak skip c cut last started listdays keep nscan=0 nsig=0 nactive=0
+  started=$(date +%s)
+  last=$(cat "$STATE/last-scan" 2>/dev/null); case $last in ''|*[!0-9]*) last= ;; esac
+  # the cutoff for transcripts no scan has seen: N days ago, or the last scan if that was earlier
+  cut=$((started - days * 86400)); [ -n "$last" ] && [ "$last" -lt "$cut" ] && cut=$last
+  listdays=$(( (started - cut) / 86400 + 1 ))   # list every transcript changed since then
+  out=$STATE/scans/$(date -u +%Y-%m-%d-%H%M%S)-$$.md
   # Signals and read marks are held back until the scan file is in place, so a scan killed midway
   # leaves no transcript marked read whose user messages nobody saw.
   local SIGNAL_LOG=$out.signals
@@ -232,16 +243,23 @@ cmd_scan() {
   while IFS= read -r f; do
     id=$(basename "$f" .jsonl)
     printf '%s' "$id" | grep -Eq "$ID_RE" || continue
-    if [ -n "$(find "$f" -mmin -"$MIN_AGE" 2>/dev/null)" ]; then nactive=$((nactive + 1)); continue; fi
-    start=$(awk -F'\t' -v s="$id" '$1 == s { n = $2 } END { print n + 0 }' "$STATE/scanned")
+    # $STATE/scanned: id, lines read, and for a transcript not read yet the cutoff it keeps
+    rec=$(awk -F'\t' -v s="$id" '$1 == s { n = $2; k = $3; f = 1 } END { if (!f) print "-1 new"; else print n + 0, (k ~ /^[0-9]+$/ ? k : "null") }' "$STATE/scanned")
+    start=${rec% *}; c=${rec#* }
+    if [ "$start" = -1 ]; then start=0; c=$cut; printf -v keep '%s\t0\t%s' "$id" "$cut"; else keep=; fi
+    if [ -n "$(find "$f" -mmin -"$MIN_AGE" 2>/dev/null)" ]; then
+      nactive=$((nactive + 1))
+      [ -n "$keep" ] && printf '%s\n' "$keep" >> "$out.scanned"   # read from its cutoff next time
+      continue
+    fi
     n=$(wc -l < "$f" | tr -d ' ')
     [ "$n" -lt "$start" ] && start=0   # the transcript was replaced
     [ "$n" -gt "$start" ] || continue
     skip=$(head -n "$n" "$f" | tail -n +$((start + 1)) | jq -R -r --arg id "$id" 'fromjson? | .sessionId? // empty | strings | select(. != $id)' | sort -u \
       | while IFS= read -r p; do printf '%s' "$p" | grep -Eq "$ID_RE" && [ -n "$(transcript "$p")" ] && echo "$p"; done \
       | jq -R -s -c 'split("\n") | map(select(. != ""))')
-    sum=$(head -n "$n" "$f" | tail -n +$((start + 1)) | jq -n -R -c --argjson skip "${skip:-[]}" "$SCAN_JQ") \
-      || { echo "interview.sh: could not read $f; skipped" >&2; continue; }
+    sum=$(head -n "$n" "$f" | tail -n +$((start + 1)) | jq -n -R -c --argjson skip "${skip:-[]}" --argjson cutoff "$c" "$SCAN_JQ") \
+      || { echo "interview.sh: could not read $f; skipped" >&2; [ -n "$keep" ] && printf '%s\n' "$keep" >> "$out.scanned"; continue; }
     nscan=$((nscan + 1))
     cwd=$(session_cwd "$f")
     for kind in ints:"interrupted by the user" rejs:"tool call rejected by the user"; do
@@ -254,11 +272,11 @@ cmd_scan() {
     fi
     jq -r --arg id "$id" --arg cwd "$cwd" 'select(.says | length > 0) | "\n## \($id)\n\n- cwd: \($cwd)\n" + (.says | map("- " + .) | join("\n"))' <<<"$sum" >> "$out.part"
     printf '%s\t%s\n' "$id" "$n" >> "$out.scanned"
-  done < <(find "$PROJECTS" -mindepth 2 -maxdepth 2 -name '*.jsonl' -mtime -"$days" 2>/dev/null | sort)
+  done < <(find "$PROJECTS" -mindepth 2 -maxdepth 2 -name '*.jsonl' -mtime -"$listdays" 2>/dev/null | sort)
   mv -f "$out.part" "$out"
   mkdir -p "$(dirname "$LOG")" && cat "$SIGNAL_LOG" >> "$LOG" \
     || die "could not add the signals to $LOG; nothing marked read, so the next scan redoes this one"
-  cat "$out.scanned" >> "$STATE/scanned" && rm -f "$SIGNAL_LOG" "$out.scanned"
+  cat "$out.scanned" >> "$STATE/scanned" && rm -f "$SIGNAL_LOG" "$out.scanned" && echo "$started" > "$STATE/last-scan"
   echo "scanned: $nscan transcripts; still active: $nactive; signals logged: $nsig; user messages: $out"
 }
 
@@ -275,16 +293,37 @@ cmd_flag() {
   fi
 }
 
+# The latest digest: the last $STATE/digests/YYYY-MM-DD.md by name.
+latest_digest() { ls "$STATE"/digests/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md 2>/dev/null | tail -n 1; }
+# Its name and checksum, so a digest rewritten under the same name counts as new.
+digest_mark() { [ -n "$1" ] && printf '%s %s\n' "$1" "$(cksum < "$1")"; }
+OPEN_HEADING='^## Open[[:space:]]*$'   # [[:space:]] covers a CRLF digest's \r
+
 cmd_digest_input() {
-  local from n f
+  local from n f last
   from=$(cat "$STATE/digest-cursor" 2>/dev/null); case $from in ''|*[!0-9]*) from=0 ;; esac
   n=$(lines)
   [ "$n" -lt "$from" ] && from=0   # the log was replaced
   printf '%s\n' "$n" > "$STATE/digest-pending"
   touch "$STATE/digested"
   : > "$STATE/digest-pending-files"
-  echo "# Log entries $((from + 1))-$n of $LOG"
-  [ -f "$LOG" ] && tail -n +$((from + 1)) "$LOG" | head -n $((n - from))
+  last=$(latest_digest)
+  digest_mark "$last" > "$STATE/digest-pending-last"
+  if [ -z "$last" ]; then
+    echo "# Open items: none, no digest yet"
+  elif grep -q "$OPEN_HEADING" "$last"; then
+    echo "# Open items from $last"
+    awk '{ sub(/\r$/, "") } /^## Open[ \t]*$/ { on = 1; next } on && /^##? / { exit } on' "$last"
+  else
+    echo "# Open items: $last has no \"## Open\" list"
+  fi
+  echo
+  if [ "$n" -gt "$from" ]; then
+    echo "# Log entries $((from + 1))-$n of $LOG"
+    tail -n +$((from + 1)) "$LOG" | head -n $((n - from))
+  else
+    echo "# Log entries: none new in $LOG"
+  fi
   echo
   echo "# Interviews not yet digested"
   for f in "$STATE"/interviews/*/*.md; do
@@ -296,10 +335,20 @@ cmd_digest_input() {
 }
 
 cmd_digest_done() {
+  local last
   [ -f "$STATE/digest-pending" ] || die "run digest-input first"
+  last=$(latest_digest)
+  [ -n "$last" ] || die "no digest in $STATE/digests: write $STATE/digests/YYYY-MM-DD.md first"
+  if [ ! -f "$STATE/digest-pending-last" ]; then
+    echo "warning: no record of which digest digest-input saw; cannot tell whether $last is new" >&2
+  elif [ "$(digest_mark "$last")" = "$(cat "$STATE/digest-pending-last")" ]; then
+    die "the latest digest, $last, is unchanged since digest-input: write today's $STATE/digests/YYYY-MM-DD.md (if you wrote it before re-running digest-input, or a file is misdated, fix that and edit the digest), then retry"
+  fi
+  grep -q "$OPEN_HEADING" "$last" \
+    || echo "warning: $last has no \"## Open\" list; the next run reads it to carry open items forward" >&2
   mv -f "$STATE/digest-pending" "$STATE/digest-cursor"
   cat "$STATE/digest-pending-files" >> "$STATE/digested" 2>/dev/null
-  rm -f "$STATE/digest-pending-files"
+  rm -f "$STATE/digest-pending-files" "$STATE/digest-pending-last"
   echo "digest recorded up to log line $(cat "$STATE/digest-cursor")"
 }
 

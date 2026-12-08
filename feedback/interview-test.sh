@@ -145,19 +145,52 @@ check "INTERVIEW_MIN_AGE_MIN must be a number" sh -c "! INTERVIEW_MIN_AGE_MIN=so
 
 echo "== digest"
 out=$("$SH" "$IV" digest-input)
+check "with no digest yet, says so" sh -c "echo \"\$1\" | grep -qx '# Open items: none, no digest yet'" _ "$out"
 check "first digest shows every log line and every interview" \
   sh -c "echo \"\$1\" | grep -q 'Log entries 1-$(wc -l < "$AGENT_FEEDBACK_LOG" | tr -d ' ')' && [ \$(echo \"\$1\" | grep -c '^## .*/interviews/') = $(ls "$T"/state/interviews/*/*.md | wc -l | tr -d ' ') ]" _ "$out"
-"$SH" "$IV" digest-done >/dev/null
+err=$("$SH" "$IV" digest-done 2>&1 >/dev/null); rc=$?
+check "digest-done refuses while there is no digest, saying so, and records nothing" \
+  sh -c "[ $rc != 0 ] && echo \"\$1\" | grep -q 'no digest in' && [ -f '$T/state/digest-pending' ] && [ ! -f '$T/state/digest-cursor' ] && [ ! -s '$T/state/digested' ]" _ "$err"
+mkdir -p "$T/state/digests"
+printf 'not a digest\n' > "$T/state/digests/notes.md"
+printf '# Digest\n\n## Groups\nx\n' > "$T/state/digests/2026-01-04.md"
+err=$("$SH" "$IV" digest-done 2>&1 >/dev/null)
+check "digest-done warns when the digest has no Open list" sh -c "echo \"\$1\" | grep -q 'has no \"## Open\" list'" _ "$err"
+out=$("$SH" "$IV" digest-input)
+check "a digest without an Open list is named, and other .md files are not digests" sh -c "echo \"\$1\" | grep -q '2026-01-04.md has no'" _ "$out"
+cur=$(cat "$T/state/digest-cursor"); dig=$(cksum < "$T/state/digested")
+err=$("$SH" "$IV" digest-done 2>&1 >/dev/null); rc=$?
+check "digest-done refuses, naming the digest and recording nothing, when no digest was written since" \
+  sh -c "[ $rc != 0 ] && echo \"\$1\" | grep -q '2026-01-04.md, is unchanged' && [ -f '$T/state/digest-pending' ] && [ \"\$(cat '$T/state/digest-cursor')\" = '$cur' ] && [ \"\$(cksum < '$T/state/digested')\" = '$dig' ]" _ "$err"
+printf '# Digest\n\n## Open questions\n- a question\n\n## Groups\n- g\n\n## Open\n- item one: waits on merge\n- item two\n\n## Notes\nnot open\n' > "$T/state/digests/2026-01-11.md"
+err=$("$SH" "$IV" digest-done 2>&1 >/dev/null); rc=$?
+check "digest-done succeeds quietly for a new digest with an Open list" [ "$rc" = 0 ] && [ -z "$err" ]
 AGENT_FEEDBACK_SESSION=s6 fb harness h "after the digest" >/dev/null
 out=$("$SH" "$IV" digest-input)
+check "the latest digest's Open list is printed, not a heading that starts with Open, and nothing after it" \
+  sh -c "echo \"\$1\" | grep -q '^# Open items from .*2026-01-11.md' && echo \"\$1\" | grep -qx -- '- item two' && ! echo \"\$1\" | grep -q 'a question' && ! echo \"\$1\" | grep -q 'not open'" _ "$out"
 check "next digest shows only what came after" \
   sh -c "echo \"\$1\" | grep -q 'after the digest' && ! echo \"\$1\" | grep -q 'had to list' && ! echo \"\$1\" | grep -q '^## '" _ "$out"
-"$SH" "$IV" digest-done >/dev/null
+printf '# Digest\n\n## Open questions\n- q\n' > "$T/state/digests/2026-01-11.md"
+err=$("$SH" "$IV" digest-done 2>&1 >/dev/null); rc=$?
+check "a digest rewritten under the same name counts as new; Open questions is not an Open list" \
+  sh -c "[ $rc = 0 ] && echo \"\$1\" | grep -q 'has no \"## Open\" list'" _ "$err"
+out=$("$SH" "$IV" digest-input 2>&1)
+check "no new log lines: says so, no head error" sh -c "echo \"\$1\" | grep -q 'Log entries: none new' && ! echo \"\$1\" | grep -q 'illegal'" _ "$out"
+printf '# Digest\r\n\r\n## Open\r\n- crlf item\r\n## Notes\r\nx\r\n' > "$T/state/digests/2026-01-18.md"
+"$SH" "$IV" digest-done >/dev/null 2>&1
+out=$("$SH" "$IV" digest-input 2>&1)
+check "a digest with CRLF line endings still shows its Open list" sh -c "echo \"\$1\" | grep -q '^- crlf item'" _ "$out"
+rm -f "$T/state/digest-pending-last"
+err=$("$SH" "$IV" digest-done 2>&1 >/dev/null); rc=$?
+check "without digest-input's record, digest-done goes ahead and says it cannot tell" \
+  sh -c "[ $rc = 0 ] && echo \"\$1\" | grep -q 'cannot tell'" _ "$err"
 check "digest-done without digest-input refuses" sh -c "! '$SH' '$IV' digest-done 2>/dev/null"
 
 echo "== scan"
 P=$T/projects/-proj
 hours_ago() { perl -e '$t = time - 3600 * shift; utime $t, $t, @ARGV' "$@"; }
+scan() { "$SH" "$IV" scan 2>&1 | sed -n 's/.*user messages: //p'; }   # prints the scan file
 cat > "$P/sc1.jsonl" <<'EOF'
 {"type":"user","cwd":"/work/a","message":{"content":"please fix the bug"}}
 {"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}
@@ -200,8 +233,7 @@ check "a second scan reads nothing it has read" sh -c "echo \"\$1\" | grep -q 's
 printf '%s\n' '{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}' \
   '{"type":"user","message":{"content":"later words"}}' >> "$P/sc1.jsonl"
 hours_ago 2 "$P/sc1.jsonl"
-sleep 1; "$SH" "$IV" scan >/dev/null 2>&1
-f=$(ls -t "$T"/state/scans/*.md | head -n 1)
+f=$(scan)
 check "a later scan reads only the new lines" \
   sh -c "[ \"\$(tail -n +$((n0 + 1)) '$AGENT_FEEDBACK_LOG' | jq -r .note)\" = '1 since the last scan; what the user typed next: \"later words\"' ] && grep -qx -- '- later words' '$f' && ! grep -q 'please fix' '$f'"
 check "--days must be a number" sh -c "! '$SH' '$IV' scan --days week 2>/dev/null"
@@ -234,8 +266,7 @@ k='{"type":"user","sessionId":"sc4","message":{"content":[{"type":"tool_result",
 hours_ago 2 "$P/sc4.jsonl"
 transcript parent old   # the parent's own transcript exists, so its copied lines are its own
 n0=$(wc -l < "$AGENT_FEEDBACK_LOG")
-"$SH" "$IV" scan >/dev/null 2>&1
-f=$(ls -t "$T"/state/scans/*.md | head -n 1)
+f=$(scan)
 check "a success ends a run of failures; a run of 4 logs nothing" [ -z "$(sig "failed tool calls in a row")" ]
 check "a rejection without a reason shows what the user typed next" \
   [ "$(sig "tool call rejected by the user")" = 'sc4|/work/p|1 since the last scan; what the user typed next: "try the other approach"' ]
@@ -244,13 +275,15 @@ check "lines copied from a parent session are left to the parent" \
   sh -c "[ -z \"\$1\" ] && ! grep -q 'copied from the parent' '$f'" _ "$(sig "interrupted by the user")"
 check "a message that mentions the interrupt marker is what the user typed" grep -qF -- '- how does [Request interrupted by user] get written?' "$f"
 printf '%s\n' '{"type":"user","message":{"content":"a fresh start"}}' > "$P/sc4.jsonl"; hours_ago 2 "$P/sc4.jsonl"
-"$SH" "$IV" scan >/dev/null 2>&1
-f=$(ls -t "$T"/state/scans/*.md | head -n 1)
+f=$(scan)
 check "a shorter, replaced transcript is read from the start; no cwd is unknown" \
   sh -c "grep -qx -- '- a fresh start' '$f' && grep -qx -- '- cwd: unknown' '$f'"
 r='{"type":"user","sessionId":"sc5","message":{"content":[{"type":"tool_result","is_error":true,"content":"The user doesn'"'"'t want to proceed with this tool use."}]}}'
 e5='{"type":"user","sessionId":"sc5","message":{"content":[{"type":"tool_result","is_error":true,"content":"e"}]}}'
-{ echo '{"type":"user","sessionId":"gone","cwd":"/work/g","message":{"content":"copied from a parent with no transcript"}}'
+day_ago=$(jq -n -r 'now - 86400 | todate')
+{ echo '{"type":"user","sessionId":"sc5","timestamp":"2020-01-01T00:00:00.000Z","message":{"content":"a message from long ago"}}'
+  echo '{"type":"user","sessionId":"sc5","timestamp":"'"$day_ago"'","message":{"content":"a message from yesterday"}}'
+  echo '{"type":"user","sessionId":"gone","cwd":"/work/g","message":{"content":"copied from a parent with no transcript"}}'
   echo '{"type":"user","sessionId":"sc5","isCompactSummary":true,"message":{"content":"This session is being continued"}}'
   echo '{"type":"attachment","sessionId":"sc5","attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":"typed while you worked"}}'
   echo '{"type":"attachment","sessionId":"sc5","attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":[{"type":"text","text":"typed as blocks"}]}}'
@@ -259,24 +292,49 @@ e5='{"type":"user","sessionId":"sc5","message":{"content":[{"type":"tool_result"
 } > "$P/sc5.jsonl"
 hours_ago 2 "$P/sc5.jsonl"
 n0=$(wc -l < "$AGENT_FEEDBACK_LOG")
-"$SH" "$IV" scan >/dev/null 2>&1
-f=$(ls -t "$T"/state/scans/*.md | head -n 1)
+f=$(scan)
 check "lines copied from a parent without a transcript are kept" grep -qx -- '- copied from a parent with no transcript' "$f"
 check "what the user typed while the agent worked is read; other agents' messages are not" \
   sh -c "grep -qx -- '- typed while you worked' '$f' && grep -qx -- '- typed as blocks' '$f' && ! grep -q 'from another agent' '$f'"
+check "in a new transcript, lines older than the window are left out, recent ones kept" \
+  sh -c "! grep -q 'from long ago' '$f' && grep -qx -- '- a message from yesterday' '$f'"
 check "compaction summaries are left out" sh -c "! grep -q 'being continued' '$f'"
 check "a rejection ends a run of failures" [ -z "$(sig "failed tool calls in a row")" ]
 printf '%s\n' '{"type":"user","message":{"content":"one more"}}' >> "$P/sc5.jsonl"; hours_ago 2 "$P/sc5.jsonl"
-cp "$T/state/scanned" "$T/scanned-before"
+cp "$T/state/scanned" "$T/scanned-before"; cp "$T/state/last-scan" "$T/last-before"
 out=$(AGENT_FEEDBACK_LOG=/dev/null/x "$SH" "$IV" scan 2>&1); rc=$?
 check "a scan whose signals cannot be logged fails and marks nothing read" \
-  sh -c "[ $rc = 2 ] && echo \"\$1\" | grep -q 'nothing marked read' && cmp -s '$T/scanned-before' '$T/state/scanned'" _ "$out"
+  sh -c "[ $rc = 2 ] && echo \"\$1\" | grep -q 'nothing marked read' && cmp -s '$T/scanned-before' '$T/state/scanned' && cmp -s '$T/last-before' '$T/state/last-scan'" _ "$out"
 mkdir "$T/state/scan.lock"
 check "a second scan at once refuses" sh -c "! '$SH' '$IV' scan 2>/dev/null"
 rmdir "$T/state/scan.lock"
-"$SH" "$IV" scan >/dev/null 2>&1
-check "the next scan reads what the failed one did not" grep -qx -- '- one more' "$(ls -t "$T"/state/scans/*.md | head -n 1)"
+check "the next scan reads what the failed one did not" grep -qx -- '- one more' "$(scan)"
 printf '%s\n' '{"ts":"t","kind":"rule","subject":"x","note":"y","session":"abc def","cwd":"/"}' >> "$AGENT_FEEDBACK_LOG"; transcript abc old
+for i in 1 2 3; do AGENT_FEEDBACK_SESSION=sc4 fb harness h "sc4 n$i" >/dev/null; done
+"$SH" "$IV" flag parent "a correction" >/dev/null
+out=$("$SH" "$IV" run --dry-run --max 2)
+check "a correction outranks a rejection with more entries" sh -c "echo \"\$1\" | grep -q 'would interview parent' && ! echo \"\$1\" | grep -q 'would interview sc4'" _ "$out"
+out=$("$SH" "$IV" run --dry-run --max 50 | grep 'would interview' | sed 's/ (.*//')
+check "a rejection outranks a session with a few more ordinary entries" \
+  sh -c "[ \$(echo \"\$1\" | grep -n 'interview sc4\$' | cut -d: -f1) -lt \$(echo \"\$1\" | grep -n 'interview many\$' | cut -d: -f1) ]" _ "$out"
+old=$(jq -n -r 'now - 10 * 86400 | todate')
+printf '%s\n' '{"type":"user","timestamp":"'"$old"'","message":{"content":"old line in a seen transcript"}}' >> "$P/sc5.jsonl"; hours_ago 2 "$P/sc5.jsonl"
+printf '%s\n' '{"type":"user","timestamp":"'"$(jq -n -r 'now - 15 * 86400 | todate')"'","message":{"content":"too old even for the kept cutoff"}}' \
+  '{"type":"user","timestamp":"'"$old"'","message":{"content":"said while still active"}}' > "$P/sc6.jsonl"
+touch "$P/sc1.jsonl"   # seen before, active now
+"$SH" "$IV" scan >/dev/null 2>&1
+check "a seen transcript that is active keeps its place" sh -c "[ \$(awk -F'\t' '\$1 == \"sc1\" { n = \$2 } END { print n }' '$T/state/scanned') -gt 0 ]"
+check "a new transcript skipped as active keeps this scan's cutoff" grep -qE '^sc6	0	[0-9]+$' "$T/state/scanned"
+# move sc6's kept cutoff back 12 days: the next scan must use it, so the 10-day-old line is read
+printf 'sc6\t0\t%s\n' "$(jq -n 'now - 12 * 86400 | floor')" >> "$T/state/scanned"
+hours_ago 2 "$P/sc6.jsonl" "$P/sc1.jsonl"; "$SH" "$IV" scan >/dev/null 2>&1
+check "a transcript already seen is read from where the last scan stopped, however old" sh -c "cat '$T'/state/scans/*.md | grep -qx -- '- old line in a seen transcript'"
+check "a transcript skipped as active is read from its kept cutoff once it is not" \
+  sh -c "cat '$T'/state/scans/*.md | grep -qx -- '- said while still active' && ! cat '$T'/state/scans/*.md | grep -q 'too old even'"
+jq -n -r 'now - 20 * 86400 | floor' > "$T/state/last-scan"
+printf '%s\n' '{"type":"user","timestamp":"'"$(jq -n -r 'now - 12 * 86400 | todate')"'","message":{"content":"from before a missed scan"}}' > "$P/sc7.jsonl"; hours_ago 288 "$P/sc7.jsonl"
+check "after a missed scan, a transcript last changed before the window is read back to the last scan" grep -qx -- '- from before a missed scan' "$(scan)"
+check "a complete scan records when it started" sh -c "[ \$(cat '$T/state/last-scan') -gt \$(jq -n 'now - 3600 | floor') ]"
 check "a session id with a space is never used" sh -c "! '$SH' '$IV' run --dry-run --max 50 | grep -q 'would interview abc'"
 check "no scan leaves pending files behind" sh -c "! ls '$T'/state/scans/*.signals '$T'/state/scans/*.scanned '$T'/state/scans/*.part >/dev/null 2>&1"
 

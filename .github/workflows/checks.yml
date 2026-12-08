@@ -26,25 +26,12 @@ jobs:
         run: bash claude/hooks/git-policy-test.sh
       - name: checkout-lease tests
         run: bash claude/hooks/checkout-lease-test.sh
+      - name: test-slot tests
+        run: bash claude/hooks/test-slot-test.sh
       - name: agent-feedback interview tests
         run: bash feedback/interview-test.sh
-
-  no-home-paths:
-    # This repository is public: no tracked file may name a real home directory.
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: no /Users/<name>/ or /home/<name>/ paths in tracked files
-        run: |
-          rc=0; git grep -nE '/(Users|home)/[A-Za-z][A-Za-z0-9_.-]*([^A-Za-z0-9_.-]|$)' || rc=$?
-          case $rc in
-            0) echo "tracked files name a home directory; use ~ or \$HOME instead"; exit 1 ;;
-            1) ;;
-            *) echo "git grep failed ($rc)"; exit 1 ;;
-          esac
+      - name: shared-check CI-warning tests
+        run: bash shared-check-test.sh
 
   shared-blocks:
     runs-on: ubuntu-latest
@@ -53,7 +40,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: no /Users/<name>/ or /home/<name>/ paths in tracked files
+        # This repository is public: no tracked file may name a real home directory.
+        run: |
+          rc=0; git grep -nE '/(Users|home)/[A-Za-z][A-Za-z0-9_.-]*([^A-Za-z0-9_.-]|$)' || rc=$?
+          case $rc in
+            0) echo "tracked files name a home directory; use ~ or \$HOME instead"; exit 1 ;;
+            1) ;;
+            *) echo "git grep failed ($rc)"; exit 1 ;;
+          esac
       - name: shared blocks match this repository's copies
+        env:
+          GH_TOKEN: ${{ github.token }}   # read-only, for shared-check's CI-ruleset warnings
         # Only this repository's own copies: the default shared/targets names other local checkouts.
         # Keep these lines in step with the copies AGENTS.md lists under "To change a shared rule".
         run: |
