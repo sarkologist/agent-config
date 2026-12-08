@@ -220,11 +220,13 @@ hook() {
   exit 0
 }
 
-# A session's title, from its transcript; nothing if it has none there.
+# A session's title, from its transcript: the one it was given, else the generated one, else nothing.
 title() {
   local f
   for f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$1.jsonl"; do
-    [ -f "$f" ] && grep -h '"type":"custom-title"' "$f" 2>/dev/null | tail -n 1 | jq -r '.customTitle // empty' 2>/dev/null && return
+    [ -f "$f" ] || continue
+    grep -hE '"type":"(custom|ai)-title"' "$f" 2>/dev/null | jq -rs '(map(.customTitle // empty) | last) // (map(.aiTitle // empty) | last) // ""' 2>/dev/null
+    return
   done
 }
 

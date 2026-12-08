@@ -111,6 +111,8 @@ printf '%s\n' '{"type":"custom-title","customTitle":"Old"}' '{"type":"user"}' '{
 slot s2 "$B" status --json;             t "the test, this session's, in this project" j '.tests[0] | "\(.name) \(.label) \(.here) \(.mine) \(.merged)"' "my ext feat-b $(short "$B") true true true"
 t "where the state is" j .dir "$TEST_SLOT_STATE"
 t "the session's last title" j '.tests[0].title' 'Dots "x"'
+printf '%s\n' '{"type":"ai-title","aiTitle":"Made up"}' > "$CLAUDE_CONFIG_DIR/projects/p/s2.jsonl"
+slot s2 "$B" status --json;             t "else the generated one" j '.tests[0].title' 'Made up'
 ID=$(printf '%s' "$OUT" | jq -r '.tests[0].id')
 slot s1 "$T" status --json;             t "outside a project too" j '.tests[0] | "\(.here) \(.mine)"' "false false"
 slot s1 "$A" put --take; slot s1 "$A" release --of "$ID"

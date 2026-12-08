@@ -12,7 +12,7 @@ const LOOKS_PER_CHECK = 12
 
 // Change the tag when Test's fields change: it declines what an earlier version stored.
 const tests = atom({ plugin: 'test-slot', key: 'tests' } as const, [], { shape: 'tests-1' })
-const pressed = atom({ plugin: 'test-slot', key: 'pressed' } as const, null)
+const pressed = atom({ plugin: 'test-slot', key: 'pressed' } as const, {})
 const told = atom({ plugin: 'test-slot', key: 'told' } as const, null)
 
 let dir: string | undefined // where the state files are
@@ -58,7 +58,8 @@ const look = async ($: EngineInterface) => {
   if (isLooking) return
   isLooking = true
   try {
-    const now = `${await $.session.root()}\n${dir === undefined ? '' : await versions($, dir)}`
+    // The id too: /clear starts another session in this one, with none of the values kept here.
+    const now = `${await $.session.id()} ${await $.session.root()}\n${dir === undefined ? '' : await versions($, dir)}`
     const isDue = ++looks % LOOKS_PER_CHECK === 0 && (hasFailed || (await read($, tests)).length > 0)
     if (now === seen && !isDue) return
     seen = now
@@ -75,42 +76,48 @@ const look = async ($: EngineInterface) => {
       })
     }
   } catch (error) {
-    $.ui.log(`test-slot: ${error instanceof Error ? error.message : error}`, { to: 'debug' })
+    $.ui.log(`test-slot: ${why(error)}`, { to: 'debug' })
   } finally {
     isLooking = false
   }
 }
 
+const why = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+// Presses on a test that is being checked or freed do nothing.
+const busy = new Set<string>()
+
 const free = async ($: EngineInterface, test: Test) => {
-  await update($, pressed, () => ({ id: test.id, step: 'free' as const }))
+  if (busy.has(test.id)) return
+  busy.add(test.id)
+  await update($, pressed, all => ({ ...all, [test.id]: 'free' as const }))
   try {
     // It may build: as long as a process may take.
     const { exitCode, stderr } = await run($, ['release', '--of', test.id], test.repo, 600_000)
-    $.ui.toast(
-      exitCode === 0
-        ? `${test.name}'s test slot is free. Reload it to go back to ${test.base}.`
-        : `Not freed. ${stderr.trim()}`,
-      { timeoutMs: 10_000 },
-    )
-    await ask($)
+    // The script's own reason comes last, after what a build printed.
+    if (exitCode !== 0) throw new Error(stderr.trim().split('\n').slice(-3).join('\n'))
+    $.ui.toast(`${test.name}'s test slot is free. Reload it to go back to ${test.base}.`, { timeoutMs: 10_000 })
   } catch (error) {
-    $.ui.toast(`Not freed. ${error instanceof Error ? error.message : error}`, { timeoutMs: 10_000 })
-  } finally {
-    await update($, pressed, () => null)
+    $.ui.toast(`Not freed. ${why(error)}`, { timeoutMs: 10_000 })
   }
+  await ask($).catch(() => undefined) // else the next look does
+  await update($, pressed, ({ [test.id]: _, ...others }) => others)
+  busy.delete(test.id)
 }
 
 const done = async ($: EngineInterface, test: Test) => {
+  if (busy.has(test.id)) return
+  busy.add(test.id)
   const now = (await ask($).catch(() => [test])).find(({ id }) => id === test.id)
-  if (now === undefined) return // freed or replaced meanwhile
-  if (now.merged) return free($, now)
-  await update($, pressed, () => ({ id: now.id, step: 'ask' as const }))
+  if (now !== undefined && !now.merged) await update($, pressed, all => ({ ...all, [now.id]: 'ask' as const }))
+  busy.delete(test.id)
+  if (now?.merged) await free($, now) // undefined: freed or replaced meanwhile
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await update($, pressed, () => null) // a reload while freeing would leave it
+    await update($, pressed, () => ({})) // a reload while freeing would leave it
     void look($)
     $.clock.every(LOOK_MS, () => void look($))
     return started
@@ -125,7 +132,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         {shown.map(test => {
-          const step = press?.id === test.id ? press.step : null
+          const step = press[test.id]
           const who = test.mine ? 'this session' : test.title ? `"${test.title}"` : 'another session'
           return (
             <Box flexDirection="column">
@@ -136,7 +143,7 @@ export const register: Register = on => {
                     , from {who}, since {test.since}
                   </Text>
                 </Text>
-                {step === null && (
+                {step === undefined && (
                   <Button key={`done ${test.id}`} label="Done testing" onPress={() => done($, test)} />
                 )}
                 {step === 'free' && <Text dimColor>Freeing…</Text>}
@@ -144,9 +151,10 @@ export const register: Register = on => {
               {step === 'ask' && (
                 <Box gap={1}>
                   <Text>
-                    Not in {test.base || 'the default branch'} yet: you would go back to a version without it.
+                    Not seen in {test.base || 'the default branch'}. If it isn't merged, you go back to a version
+                    without it.
                   </Text>
-                  <Button key={`keep ${test.id}`} label="Keep testing" onPress={() => update($, pressed, () => null)} />
+                  <Button key={`keep ${test.id}`} label="Keep testing" onPress={() => update($, pressed, ({ [test.id]: _, ...others }) => others)} />
                   <Button key={`free ${test.id}`} label="Free it" onPress={() => free($, test)} />
                 </Box>
               )}

@@ -38,7 +38,9 @@ const world = (on: On, start: Test[]) => {
   const slot = {
     tests: start,
     version: 1,
+    session: 's1',
     fails: '',
+    releasing: undefined as Promise<void> | undefined,
     runs: [] as string[][],
     envs: [] as unknown[],
     notes: [] as string[],
@@ -53,17 +55,18 @@ const world = (on: On, start: Test[]) => {
     const { Text } = $.ui.resolve(e)
     return <Text>engine</Text>
   })
-  on('session.id', () => ({ value: 's1' }))
+  on('session.id', () => ({ value: slot.session }))
   on('session.root', () => ({ value: '/code/ext' }))
   on('fs.list', () => ({ value: [{ name: 'ext', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }] }))
   on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false, version: slot.version } }))
-  on('process.run', (_, e) => {
+  on('process.run', async (_, e) => {
     slot.runs.push(e.argv.slice(2))
     slot.envs.push(e.init?.env)
     const answer = (exitCode: number, stdout: string, stderr = '') => ({
       value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
     })
     if (e.argv[2] === 'status') return answer(0, JSON.stringify({ dir: '/state', tests: slot.tests }))
+    await slot.releasing
     if (slot.fails) return answer(1, '', slot.fails)
     slot.set([])
     return answer(0, '')
@@ -164,10 +167,10 @@ test('done, not merged: asks first', async ($, on) => {
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   const released = () => slot.runs.filter(([command]) => command === 'release').length
   await ui.press({ key: `done ${TEST.id}` })
-  expect(await ui.find({ type: 'Text', text: /Not in origin\/main yet/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Not seen in origin\/main/ })).toBeDefined()
   expect(released()).toBe(0)
   await ui.press({ key: `keep ${TEST.id}` })
-  expect(await ui.find({ type: 'Text', text: /Not in origin\/main yet/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Not seen in origin\/main/ })).toBeUndefined()
   expect(released()).toBe(0)
   await ui.press({ key: `done ${TEST.id}` })
   await ui.press({ key: `free ${TEST.id}` })
@@ -186,5 +189,50 @@ test('a slot that could not be freed says why, and the line stays', async ($, on
   await ui.press({ key: `done ${TEST.id}` })
   expect(slot.toasts).toEqual(['Not freed. test-slot: another put or release is running; try again'])
   expect(await ui.find({ key: `done ${TEST.id}` })).toBeDefined()
+  await ui.unmount()
+})
+
+test('after /clear, which empties the values and changes the id, it looks again', async ($, on) => {
+  const clock = mock.clock(on)
+  const slot = world(on, [])
+  await $.session.start(START)
+  await clock.advance(10_000)
+  const runs = slot.runs.length
+  slot.session = 's2'
+  await clock.advance(5_000)
+  expect(slot.runs).toHaveLength(runs + 1)
+  expect(slot.envs.at(-1)).toEqual({ TEST_SLOT_SESSION: 's2' })
+})
+
+test('a second press while it is being freed does nothing', async ($, on) => {
+  const clock = mock.clock(on)
+  const slot = world(on, [{ ...TEST, merged: true }, { ...TEST, id: '2', name: 'other' }])
+  let finish = () => {}
+  slot.releasing = new Promise(resolve => (finish = resolve))
+  await $.session.start(START)
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const first = ui.press({ key: `done ${TEST.id}` })
+  const second = ui.press({ key: `done ${TEST.id}` }).catch(() => undefined) // the button may be gone
+  await clock.settle()
+  await ui.press({ key: 'done 2' })
+  finish()
+  await Promise.all([first, second])
+  expect(slot.runs.filter(([command]) => command === 'release')).toHaveLength(1)
+  expect(slot.toasts).toHaveLength(1)
+  await ui.unmount()
+})
+
+test('only the end of a long failure is shown: the reason', async ($, on) => {
+  const clock = mock.clock(on)
+  const slot = world(on, [{ ...TEST, merged: true }])
+  slot.fails = `${'noise\n'.repeat(1000)}test-slot: the build failed\n`
+  await $.session.start(START)
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.press({ key: `done ${TEST.id}` })
+  expect(slot.toasts).toEqual(['Not freed. noise\nnoise\ntest-slot: the build failed'])
   await ui.unmount()
 })

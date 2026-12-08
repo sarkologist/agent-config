@@ -19,8 +19,8 @@ export type Test = {
   merged: boolean
 }
 
-/** What the user pressed on a test: asked whether they mean it, or being freed. */
-export type Pressed = { id: string; step: 'ask' | 'free' } | null
+/** The tests the user pressed Done on, by id: asked whether they mean it, or being freed. */
+export type Pressed = Record<string, 'ask' | 'free'>
 
 declare module 'claude-code' {
   interface PluginState {
