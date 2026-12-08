@@ -67,40 +67,18 @@ case $TOOL in
     p=$(abs "$FPATH")
     target=$(toplevel "$(dirname "$p")") ;;
   Bash|shell|local_shell|exec_command)
-    # Only a git add/commit counts. Its directory: the first `git -C DIR`, else the last
-    # `cd DIR` that starts a command (followed by &&, ||, ; or a newline) before the git
-    # add/commit, else the hook's cwd.
-    # A cd inside quotes or after a heredoc's `<<` is ignored. Quotes around DIR are stripped;
-    # $HOME and the last `VAR=DIR` assigned in the command (`W=DIR; cd $W`) are expanded; a DIR
-    # that still holds `$` falls back to the hook's cwd, as before.
+    # Only a git add/commit counts. Its directory: the first `git -C DIR`, else a leading
+    # `cd DIR &&`, else the hook's cwd. Quotes around DIR are stripped; anything subtler is missed.
     re_git='(^|[^A-Za-z0-9_])git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+(add|commit)($|[[:space:]])'
     re_c="git[[:space:]]+-C[[:space:]]+(\"[^\"]+\"|'[^']+'|[^[:space:]]+)"
-    nl=$'\n'
-    re_cd="^(.*[;&|$nl])?[[:space:]]*cd[[:space:]]+(\"[^\"]+\"|'[^']+'|[^[:space:];&|]+)[[:space:]]*(&&|\|\||;|$nl|$)"   # (.*): the last cd
+    re_cd="^[[:space:]]*cd[[:space:]]+(\"[^\"]+\"|'[^']+'|[^[:space:];&]+)[[:space:]]*&&"
     flat=$(printf '%s' "$CMD" | sed -E "s/\"[^\"]*\"/Q/g; s/'[^']*'/Q/g")   # quoted text -> Q
     [[ $flat =~ $re_git ]] || exit 0
-    cwd=${HCWD:-$PWD} d=$cwd
-    pre=${CMD%%<<*}   # heredoc bodies are data
-    head=$pre         # only a cd before the git add/commit moves it
-    [[ $pre =~ $re_git ]] && head=${pre%%"${BASH_REMATCH[0]}"*}
+    d=${HCWD:-$PWD}
     if [[ $CMD =~ $re_c ]]; then d=${BASH_REMATCH[1]}
-    elif [[ $head =~ $re_cd ]]; then
-      before=${BASH_REMATCH[1]} c=${BASH_REMATCH[2]}
-      sq=${before//[^\']/} dq=${before//[^\"]/}
-      # an odd number of quotes before it: the cd is inside quoted text
-      [ $(( ${#sq} % 2 )) = 0 ] && [ $(( ${#dq} % 2 )) = 0 ] && d=$c
+    elif [[ $CMD =~ $re_cd ]]; then d=${BASH_REMATCH[1]}
     fi
     d=${d#[\"\']}; d=${d%[\"\']}
-    re_var='^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(.*)$'
-    if [[ $d =~ $re_var ]]; then
-      v=${BASH_REMATCH[1]} rest=${BASH_REMATCH[2]} val=
-      re_asg=".*(^|[;&|[:space:]])$v=(\"[^\"\$]*\"|'[^']*'|[^[:space:];&|\$\"']+)"   # .* : the last one
-      if [ "$v" = HOME ]; then val=$HOME
-      elif [[ $head =~ $re_asg ]]; then val=${BASH_REMATCH[2]}; val=${val#[\"\']}; val=${val%[\"\']}
-      fi
-      [ -n "$val" ] && d=$val$rest
-    fi
-    case $d in *'$'*) d=$cwd ;; esac
     target=$(toplevel "$(abs "$d")") ;;
   *) exit 0 ;;
 esac

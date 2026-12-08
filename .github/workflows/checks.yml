@@ -43,7 +43,7 @@ jobs:
       - name: no /Users/<name>/ or /home/<name>/ paths in tracked files
         # This repository is public: no tracked file may name a real home directory.
         run: |
-          rc=0; git grep -nE '/(Users|home)/[A-Za-z][A-Za-z0-9_.-]*([^A-Za-z0-9_.-]|$)' || rc=$?
+          rc=0; git grep -nE '(^|[^A-Za-z0-9_.-])/(Users|home)/[A-Za-z][A-Za-z0-9_.-]*([^A-Za-z0-9_.-]|$)' || rc=$?
           case $rc in
             0) echo "tracked files name a home directory; use ~ or \$HOME instead"; exit 1 ;;
             1) ;;

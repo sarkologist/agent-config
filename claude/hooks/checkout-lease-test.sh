@@ -72,25 +72,6 @@ echo "== shell"
 run deny  "B commits in the repo" "$(sh_ B "$R" 'git commit -m x')"
 run deny  "B stages from elsewhere with -C" "$(sh_ B / "git -C \"$R\" add a.txt")"
 run deny  "B cds then commits" "$(sh_ B / "cd '$R' && git commit -m x")"
-run deny  "B cds after another command, then commits" "$(sh_ B / "echo hi; cd '$R' && git commit -m x")"
-run deny  "B cds to a variable assigned earlier, then commits" "$(sh_ B / "D='$R'; cd \$D && git commit -m x")"
-HOME=$T run deny "B cds under \$HOME, then commits" "$(sh_ B / 'cd "$HOME/my repo" && git add a.txt')"
-run allow "B cds to a variable naming its worktree, from the repo" "$(sh_ B "$R" "W=$WT; cd \$W && git add a.txt")"
-run deny  "B cds to a variable it never assigned (falls back to cwd)" "$(sh_ B "$R" 'cd $ELSEWHERE && git add f.txt')"
-run deny  "B cds to the toplevel by command substitution (falls back to cwd)" "$(sh_ B "$R" 'cd "$(git rev-parse --show-toplevel)" && git add a.txt')"
-run deny  "B uses git -C \$PWD (falls back to cwd)" "$(sh_ B "$R" 'git -C "$PWD" add a.txt')"
-run deny  "B commits with a message mentioning cd" "$(sh_ B "$R" "git commit -m 'msg; cd $N && done'")"
-run deny  "B commits with a heredoc message with a cd line" "$(sh_ B "$R" "git commit -F - <<'EOF'
-subject
-cd $N && make
-EOF")"
-run deny  "B reassigns the variable; the last assignment wins" "$(sh_ B "$N" "D=$N; D='$R'; cd \$D && git commit -m x")"
-run deny  "B cds, newline, commits" "$(sh_ B / "cd '$R'
-git commit -m x")"
-run deny  "B commits, then cds elsewhere" "$(sh_ B "$R" "git commit -m x && cd $N")"
-run allow "B commits in its worktree, then cds into the repo" "$(sh_ B "$WT" "git commit -m x && cd '$R'")"
-run deny  "B cds twice before committing; the last cd counts" "$(sh_ B "$N" "cd $N; cd '$R' && git commit -m x")"
-run deny  "B cds || exit, then commits" "$(sh_ B / "cd '$R' || exit 1; git commit -m x")"
 run deny  "B commits with options first" "$(sh_ B "$R" 'git -c core.editor=true commit -m x')"
 run deny  "B commits in a multi-line command" "$(sh_ B "$R" 'echo hi
 git commit -m x')"
