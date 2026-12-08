@@ -1147,10 +1147,12 @@ inplace_paths() {  # inplace_paths sed|perl ARGS... -> rule 4 on the edited file
 }
 
 recurse() {  # recurse STRING LEVEL: run the parser on a nested shell string
-  local s0=$NS sd=$CURDIR
+  local s0=$NS sd=$CURDIR sg=$SEG_GHREPO ge=$GHREPO_EXP
   [ "$2" -ge 4 ] && return
   tokenize "$1" || return
+  [ -n "$sg" ] && GHREPO_EXP=$sg   # GH_REPO=x bash -c '…': for the nested script only
   process_segs "$s0" "$NS" $(($2 + 1))
+  [ -n "$sg" ] && GHREPO_EXP=$ge
   CURDIR=$sd
 }
 

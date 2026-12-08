@@ -191,6 +191,18 @@ run_case deny 1 Bash "$F" "$(sh_ 'declare -x GH_REPO=alice/other; gh pr merge 12
 run_case deny 1 Bash "$F" "$(sh_ 'R=alice/other; gh pr merge 12 -R "$R"')"
 run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge 12 -R "$(cat repo.txt)"')"
 run_case deny 1 Bash "$F" "$(sh_ 'GH_REPO=$X gh pr merge 12')"
+# merge paths behind keywords, nested shells and heredocs (#24)
+run_case deny 1 Bash "$F" "$(sh_ 'if true; then gh pr merge 12 -R alice/other; fi')"
+run_case deny 1 Bash "$F" "$(sh_ 'bash <<EOF
+gh pr merge 12 -R alice/other
+EOF')"
+run_case deny 1 Bash "$F" "$(sh_ 'if GH_REPO=alice/other gh pr merge 12; then :; fi')"
+run_case deny 1 Bash "$F" "$(sh_ "GH_REPO=alice/other bash -c 'gh pr merge 12'")"
+run_case deny 1 Bash "$F" "$(sh_ 'GH_REPO=alice/other bash <<EOF
+gh pr merge 12
+EOF')"
+run_case allow "" Bash "$F" "$(sh_ "GH_REPO=alice/other bash -c 'true'; gh pr merge 12")"
+run_case allow "" Bash "$WT" "$(sh_ "GH_REPO=someone/else bash -c 'gh pr merge 12'")"
 GIT_POLICY_REPOS=/nonexistent run_case allow "" Bash "$F" "$(sh_ 'gh pr merge 12 -R "$R"')"
 run_case deny 1 Bash "$F" "$(sh_ "gh api /graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'")"
 run_case deny 1 Bash "$F" "$(sh_ "gh api https://api.github.com/graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'")"
