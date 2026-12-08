@@ -999,6 +999,22 @@ no_ "git -c core.worktree=$T/x checkout -- a.txt"
 no_ "GIT_INDEX_FILE=$T/x git checkout -- a.txt"
 no_ "export GIT_INDEX_FILE=$T/x; git checkout -- a.txt"
 no_ "env -C $T/x git checkout -- a.txt"
+# a $ in double quotes is the outer shell's, so the inner one gets another script than it reads
+ok_ "bash -c 'F=a.txt; git checkout -- \"\$F\"'"
+ok_ 'bash -c "F=a.txt; git checkout -- \$F"'
+no_ 'bash -c "F=a.txt; git checkout -- ./$F"'
+no_ 'bash -c "D=dir/; git restore ${D}d.txt"'
+no_ "bash -c 'F=a.txt; git checkout -- ./'\$F"
+run_case allow "" Bash "$L" "$(jq -nc '{command:["bash","-lc","F=a.txt; git checkout -- \"$F\""]}')"
+# quotes decide what is a file descriptor and what an assignment
+ok_ 'git checkout -- a.txt 2>/dev/null'
+no_ 'git checkout -- a.txt "2">/dev/null'
+no_ 'git checkout -- a.txt \2>/dev/null'
+no_ 'git checkout -- a.txt ""2>/dev/null'
+no_ 'F=c.txt; "F=a.txt"; git restore "$F"'
+no_ 'F=c.txt; F\=a.txt; git restore "$F"'
+no_ 'F=c.txt; F"=a.txt"; git restore "$F"'
+no_ 'GROUPS=a.txt; git restore $GROUPS'   # the shell keeps its own value
 # git -C follows symlinks before .., so a path that is not what it reads like is not judged
 mkdir -p "$T/deep/er"; q git clone "$L" "$T/deep/left"; echo lost > "$T/deep/left/a.txt"; ln -s "$T/deep/er" "$T/ln"
 run_case deny 5 Bash / "$(sh_ "git -C $T/ln/../left checkout -- a.txt")"

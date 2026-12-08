@@ -286,7 +286,8 @@ command -v git >/dev/null 2>&1 || GIT_MISSING=1
 # honours '...' "..." \ quoting, skips comments and heredoc bodies, and prints bash
 # assignments: T[i]=token, SS[s]/SE[s]=token range of segment s, SP[s]=1 if only ; or newline
 # separates s from the segment before, SO[s]=the operator before s, if it is && || | or &, QL=1 if a $ or ~
-# is quoted so that the shell leaves it alone, QU=1 if a $ is outside quotes, HB[i]=body of the heredoc whose delimiter is token i. Operator tokens start with \035 (">", ">>", "&>", ">|", ">&",
+# is quoted so that the shell leaves it alone (or a number before > or <), QU=1 if a $ is outside quotes, QD=1 if one
+# is in double quotes, HB[i]=body of the heredoc whose delimiter is token i. Operator tokens start with \035 (">", ">>", "&>", ">|", ">&",
 # "<", "<<", "<<<", "<&", "<>"; an input operator or ">&" keeps the fd number written before
 # it, as "3<<"); "\035(" and "\035)" are one-token segments
 # marking subshell entry/exit; \034 marks unknown text.
@@ -370,6 +371,7 @@ function dq(   c, nx, j) {
       tok[D] = tok[D] "\\"; P++; continue
     }
     if (c == "$") {
+      qd = 1
       if (C[P + 1] == "(" || C[P + 1] == "{") { dollar(); continue }
       tok[D] = tok[D] "$"; P++; continue
     }
@@ -383,6 +385,8 @@ function dq(   c, nx, j) {
 function redir(c,   op, fd) {
   fd = ""
   if (has[D] && tok[D] ~ /^[0-9]+$/) {
+    fd = length(tok[D])   # "2">x is the word 2 and a redirection, not 2>x
+    if (substr(s, P - fd, fd) != tok[D] || (P - fd > 1 && C[P - fd - 1] !~ /[ \t\n;&|()]/)) ql = 1
     fd = length(tok[D]) > 4 ? 9999 : tok[D] + 0; tok[D] = ""; has[D] = 0
   } else ftok()
   if (C[P + 1] == "(") { P += 2; subst(")"); return }
@@ -468,10 +472,10 @@ BEGIN {
   n = split(s, C, "")
   P = 1; D = 0; nhd = 0; hdi = 0; joined = 0
   scan("")
-  printf "NT=%d;NS=%d;QL=%d;QU=%d\n", nt, ns, ql, qu
+  printf "NT=%d;NS=%d;QL=%d;QU=%d;QD=%d\n", nt, ns, ql, qu, qd
 }'
 
-NT=0 NS=0 QL=0 QU=0
+NT=0 NS=0 QL=0 QU=0 QD=0
 tokenize() {  # appends segments of $1 to T/SS/SE
   local out
   out=$(GP_CMD=$1 GP_TB=$NT GP_SB=$NS awk "$AWK_TOK" 2>/dev/null) || return 1
@@ -896,7 +900,8 @@ safe_discard() {
 simple_discard() {
   local c=$CMD i k s=0 e=$NS0 t ql=$QL0 qu=$QU0 dir=$BASE gd nw red op prev=set changed= VARS=$NL
   local -a w
-  if [ "$NS0" = 1 ] && [ "$NT0" = 3 ]; then   # Codex: the call is bash -lc '...'
+  # Codex: the call is bash -lc '...'. A $ that the shell before it expands is not in the script that bash gets
+  if [ "$NS0" = 1 ] && [ "$NT0" = 3 ] && [ "$QU0$QD0" = 00 ]; then
     case ${T[0]##*/}:${T[1]} in
       bash:-c|bash:-lc|sh:-c|sh:-lc|zsh:-c|zsh:-lc) c=${T[2]} s=$NS; tokenize "$c" || return 1; e=$NS ql=$QL qu=$QU ;;
     esac
@@ -906,6 +911,8 @@ simple_discard() {
   # no subshell, substitution, group, function or input redirection; braces only as ${NAME}
   while [[ $c =~ \$\{[A-Za-z_][A-Za-z0-9_]*\} ]]; do c=${c/"${BASH_REMATCH[0]}"/}; done
   case $c in *[\(\)\{\}\<\`]*) return 1 ;; esac
+  # no NAME= with a quote in it: that is a command, not an assignment
+  [[ $c =~ [\"\'\\][A-Za-z0-9_]*= ]] && return 1
   for ((i = s; i < e; i++)); do
     op=${SO[i]}
     case $op in '||'|'&') return 1 ;; esac
@@ -929,7 +936,11 @@ simple_discard() {
     if [[ ${w[0]} =~ $NAMEQ ]]; then
       for t in "${w[@]}"; do
         [[ $t =~ $NAMEQ ]] && literal "${t#*=}" || return 1
-        case $t in HOME=*|PATH=*|IFS=*|CDPATH=*|PWD=*|OLDPWD=*|ENV=*|BASH*|GIT_*|LD_*|DYLD_*|XDG_*) return 1 ;; esac
+        case ${t%%=*} in   # what git or the shell itself uses, or the shell does not keep as set
+          HOME|PATH|IFS|CDPATH|PWD|OLDPWD|ENV|BASH*|GIT_*|LD_*|DYLD_*|XDG_*|_) return 1 ;;
+          GROUPS|SECONDS|*RANDOM|LINENO|EPOCH*|FUNCNAME|DIRSTACK|*UID|*GID|PPID|USERNAME|HIST*|COMP_*|OPT*|REPLY|SHLVL) return 1 ;;
+          path|cdpath|fpath|argv|status|pipestatus|options|commands|aliases|functions) return 1 ;;   # zsh
+        esac
         VARS=$NL${t%%=*}=$EXP$VARS
         # outside quotes, the shell splits the value and takes it for a pattern
         case $qu:$EXP in 1:*[!A-Za-z0-9_./+,:@%=-]*) return 1 ;; esac
@@ -1518,7 +1529,7 @@ process_segs() {  # process_segs FIRST END LEVEL
 
 case $CMD in *'Begin Patch'*) patch_paths "$CMD" ;; esac
 if tokenize "$CMD"; then
-  NS0=$NS NT0=$NT QL0=$QL QU0=$QU
+  NS0=$NS NT0=$NT QL0=$QL QU0=$QU QD0=$QD
   process_segs 0 "$NS0" 0
   if [ -z "$DENY_N" ] && [[ $CMD == *[A-Za-z0-9_]=*'$'* ]]; then
     VPASS=1 LIN=$BASE DIRS=$BASE CURDIR=$BASE DSN=0 SKIPB= NINH=0 GITCMDS=0 OTHERDIR=
