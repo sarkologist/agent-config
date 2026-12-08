@@ -9,12 +9,13 @@ under, the rules they share, and the checks that keep the setup honest.
   reversible is allowed, so agents are not slowed by rules that guard nothing. 563 tests.
 - **`checkout-lease.sh`** keeps two agent sessions out of one checkout. A session claims a checkout
   just by editing in it; a second session is refused and sent to a git worktree. Nothing to remember,
-  so nothing to forget. 31 tests.
+  so nothing to forget. 47 tests.
 - **`test-slot.sh`** gives each project one folder that my browser or app loads, holding one branch at a
   time. A session puts its branch there for me to test; another session's is refused until I say I am
   done; a label on the page says which build is running. While no one is testing, it follows the default
-  branch. 97 tests. A mod (`claude/skills/test-slot`) shows above the prompt what is in the slot and which
-  session put it there, with a button to free it. 9 tests.
+  branch. 107 tests. A mod (`claude/skills/test-slot`) shows above the prompt what is in the slot and which
+  session put it there, with a button to free it; while no one is testing, what the default branch last
+  got, with a button to dismiss that until the branch moves on. 21 tests.
 - **Agent feedback** collects what agents run into, so rules and the harness improve from what they
   hit instead of what I guess. Hooks log every refusal; agents log rules that were unclear, conflicting
   or bent, and harness gaps, with one command (`agent-feedback.sh`); a weekly scan of the transcripts
