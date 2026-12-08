@@ -474,6 +474,135 @@ x;git push origin main
 EOF
 echo done')"
 
+echo "== shell keywords"
+# a reserved word in command position is not the command: the word after it is
+run_case deny 3 Bash "$WT" "$(sh_ 'if true; then git add -A; fi')"
+run_case deny 3 Bash "$WT" "$(sh_ 'if git add -A; then :; fi')"
+run_case deny 3 Bash "$WT" "$(sh_ 'if false; then :; elif git add -A; then :; fi')"
+run_case deny 3 Bash "$WT" "$(sh_ 'if false; then :; else git add -A; fi')"
+run_case deny 3 Bash "$WT" "$(sh_ 'for f in a; do git add -A; done')"
+run_case deny 3 Bash "$WT" "$(sh_ 'while true; do git add -A; done')"
+run_case deny 3 Bash "$WT" "$(sh_ 'until git add -A; do :; done')"
+run_case deny 3 Bash "$WT" "$(sh_ 'select x in a; do git add -A; done')"
+run_case deny 3 Bash "$WT" "$(sh_ '! git add -A')"
+run_case deny 3 Bash "$WT" "$(sh_ 'if ! git add -A; then :; fi')"
+run_case deny 3 Bash "$WT" "$(sh_ 'while ! env git add -A; do :; done')"
+run_case deny 3 Bash "$WT" "$(sh_ 'coproc git add -A')"
+run_case deny 3 Bash "$WT" "$(sh_ 'case x in x) git add -A;; esac')"
+run_case deny 3 Bash "$WT" "$(sh_ 'if true
+then git add -A
+fi')"
+run_case deny 3 Bash "$WT" "$(sh_ 'for f in a
+do
+  git add -A
+done')"
+run_case deny 3 Bash "$WT" "$(sh_ 'while true
+do git add -A
+done')"
+run_case deny 1 Bash "$R" "$(sh_ 'if true; then git commit -m x; fi')"
+run_case allow "" Bash "$WT" "$(sh_ 'echo if git add -A')"
+run_case allow "" Bash "$WT" "$(sh_ 'for f in git add -A; do echo "$f"; done')"
+run_case allow "" Bash "$WT" "$(sh_ 'case git in git) echo add -A;; esac')"
+run_case allow "" Bash "$WT" "$(sh_ 'if true; then git add a.txt; fi')"
+
+echo "== scripts on a shell's stdin"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'sh <<'"'"'EOF'"'"'
+echo hi
+git add -A
+EOF
+echo after')"
+run_case deny 3 Bash "$WT" "$(sh_ 'zsh -s <<-EOF
+	git add -A
+	EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -s arg <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -e <<EOF; echo after
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'sudo bash <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash <<A <<B
+git status
+A
+git add -A
+B')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash <<EOF
+bash <<IN
+git add -A
+IN
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -O extglob <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -O extglob -c "git add -A"')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash <<< "git add -A"')"
+run_case deny 3 Bash "$WT" "$(sh_ "sh <<< 'cd x; git add -A'")"
+run_case deny 1 Bash / "$(sh_ "bash <<EOF
+cd $R && git commit -m x
+EOF")"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash <<EOF 3</dev/null
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash <<EOF 2<&1
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ "bash <<< 'git add -A' 3</dev/null")"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash < /dev/null <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -eO extglob <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'sh -euo pipefail <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ "bash -eo pipefail -c 'git add -A'")"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash --rcfile /dev/null <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash /dev/stdin <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'source /dev/fd/0 <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'dash <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ '{ bash; } <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ '(bash) <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'for x in a; do bash; done <<EOF
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash <<EOF < /dev/null
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash 3<<EOF
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'source ./env.sh <<EOF
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash <<EOF
+git status
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash script.sh <<EOF
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'cat <<EOF | grep x
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'grep -c x <<< "git add -A"')"
+
 echo "== robustness"
 raw_case "empty stdin" ''
 raw_case "non-JSON stdin" 'not json {'
