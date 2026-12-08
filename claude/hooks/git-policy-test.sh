@@ -603,6 +603,107 @@ git add -A
 EOF')"
 run_case allow "" Bash "$WT" "$(sh_ 'grep -c x <<< "git add -A"')"
 
+echo "== scripts on other file descriptors"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF 0<&3
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF <&3
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF 0>&3
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF 4<&3 <&4
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash <<EOF 0<&0
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF <&3-
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash /dev/fd/3 3<<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'source /dev/fd/3 3<<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ '{ bash <&3; } 3<<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash <&3 3<<EOF 0<&3
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'exec 3<<EOF
+git add -A
+EOF
+bash <&3')"
+run_case deny 3 Bash "$WT" "$(sh_ 'exec 3<<< '"'"'git add -A'"'"'; bash /dev/fd/3')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash 3<<EOF <&4
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash <<EOF <&-
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'exec 3<<EOF
+git add -A
+EOF
+cat <&3')"
+# a nested shell inherits the stdin of the command it is in
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -c bash <<EOF
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash -c cat <<EOF
+git add -A
+EOF')"
+
+echo "== shell option and group forms"
+run_case deny 3 Bash "$WT" "$(sh_ '{ bash; }<<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ '{ bash; }<<<'"'"'git add -A'"'"'')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -Oe extglob <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -oc pipefail '"'"'git add -A'"'"'')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -oO pipefail extglob -c '"'"'git add -A'"'"'')"
+run_case deny 3 Bash "$WT" "$(sh_ 'zsh -opipefail -c '"'"'git add -A'"'"'')"
+run_case deny 3 Bash "$WT" "$(sh_ 'zsh -opipefail <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'source -- /dev/stdin <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'ash <<EOF
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ '{ echo hi; }>out.txt')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash -Oe extglob script.sh <<EOF
+git add -A
+EOF')"
+
+echo "== cd inside a block"
+# whether a branch ran is unknown, so after the block both directories are checked; inside it, only the branch's own
+run_case deny 1 Bash "$R" "$(sh_ "if false; then cd /tmp; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "while false; do cd /tmp; done; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "for d in a; do cd /tmp; done; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "case x in y) cd /tmp;; esac; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then cd /tmp; else git commit -m x; fi")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then if b; then cd /tmp; fi; fi; git commit -m x")"
+run_case deny 1 Bash "$F" "$(sh_ "if true; then cd $R; fi; git commit -m x")"
+run_case deny 1 Bash "$F" "$(sh_ "if a; then cd $R; else cd /tmp; fi; git commit -m x")"
+run_case deny 1 Bash "$F" "$(sh_ "if ! cd $R; then :; else git commit -m x; fi")"
+run_case deny 1 Bash "$F" "$(sh_ "if cd $R; then git commit -m x; fi")"
+run_case deny 1 Bash "$T" "$(sh_ "if a; then cd free; fi; cd ../repo; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then cd /tmp; fi; bash -c 'git commit -m x'")"
+run_case allow "" Bash "$R" "$(sh_ "if true; then cd $F; git commit -m x; fi")"
+run_case allow "" Bash "$R" "$(sh_ "if a; then cd /tmp; fi; cd $F; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "if a; then cd /tmp; elif b; then cd $F; else cd /; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then cd /tmp; elif b; then cd $F; fi; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "(if a; then cd /tmp; fi); cd $F && git commit -m x")"
+run_case allow "" Bash "$F" "$(sh_ "if a; then cd $WT; fi; git commit -m x")"
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then cd /tmp; fi; echo x > raw/a.md')"
+
 echo "== robustness"
 raw_case "empty stdin" ''
 raw_case "non-JSON stdin" 'not json {'
