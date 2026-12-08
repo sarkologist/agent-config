@@ -99,7 +99,14 @@ for f in "$dir"/*; do
   if [ "$age" -lt "$TTL" ]; then
     mins=$((age / 60))
     repo=$(basename "$target")
-    jq -nc --arg r "checkout-lease: session $other changed $target $mins min ago and may still be working there. Move your work to a git worktree under ~/worktrees/$repo/ (git -C \"$target\" worktree add \"\$HOME/worktrees/$repo/<branch>\" -b <branch>) and continue there, using absolute paths into it. In the Claude desktop app, also call change_directory with that folder so the app shows where you are working (not EnterWorktree: the app ignores it, and it blocks git in the main checkout). If that session has finished, ask the user to clear its record ($f)." \
+    # The example path is written out, without $HOME, because agents copy its form and a variable is not read above.
+    r="checkout-lease: session $other changed $target $mins min ago and may still be working there."
+    r="$r Move your work to a git worktree under ~/worktrees/$repo/ (git -C \"$target\" worktree add \"$HOME/worktrees/$repo/<branch>\" -b <branch>) and continue there, using absolute paths into it."
+    r="$r In the Claude desktop app, also call change_directory with that folder so the app shows where you are working (not EnterWorktree: the app ignores it, and it blocks git in the main checkout)."
+    r="$r In git commands write that folder out: git -C /full/path commit ..., or cd /full/path && ... at the very start. This hook cannot read a variable (git -C \"\$W\") and takes such a command as meant for the session's folder; if that is what happened here, only write the folder out. It goes by the first git -C in a command, so run git for two checkouts in separate tool calls."
+    r="$r Once the work is committed there, land it the repository's way: through its pull request, or, where it commits to the default branch directly, rebase onto that branch and, if the main checkout is on it, run git merge --ff-only <branch> there (if it is on another branch, leave yours and say so). That merge is allowed now: only edits, git add and git commit are refused."
+    r="$r Only if you must work in $target itself and that session has finished, ask the user to clear its record ($f)."
+    jq -nc --arg r "$r" \
       '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
     # log the refusal after printing it, for at most 3 seconds
     f_log=$(dirname "${BASH_SOURCE[0]}")/agent-feedback.sh
