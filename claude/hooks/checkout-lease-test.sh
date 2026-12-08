@@ -58,6 +58,17 @@ run deny  "B edits a notebook" "$(jq -nc --arg c "$R" '{hook_event_name:"PreTool
 msg=$(ed B Edit "$R" "$R/a.txt" | "$SH" "$HOOK")
 case $msg in *'worktree add'*change_directory*'not EnterWorktree'*) PASS=$((PASS+1)); echo "PASS refusal names the worktree command, change_directory, not EnterWorktree" ;;
   *) FAIL=$((FAIL+1)); echo "FAIL refusal names the worktree command, change_directory, not EnterWorktree"; echo "     out=$msg" ;; esac
+# says DESC TEXT: the refusal in $msg contains TEXT
+reason=$(printf '%s' "$msg" | jq -r .hookSpecificOutput.permissionDecisionReason)
+says() {
+  case $reason in *"$2"*) PASS=$((PASS+1)); echo "PASS refusal $1" ;;
+    *) FAIL=$((FAIL+1)); echo "FAIL refusal $1"; echo "     reason=$reason" ;; esac
+}
+says "gives the worktree's path without a variable" "worktree add \"$HOME/worktrees/my repo/<branch>\" -b <branch>"
+says "says to write the folder out" '(git -C /full/path commit ..., or a leading cd /full/path && ...)'
+says "says a variable is not read" 'cannot read a variable (git -C "$W")'
+says "says to run git for two checkouts separately" 'run git for two checkouts as separate commands'
+says "says the fast-forward merge is allowed" 'git merge --ff-only <branch> in the main checkout is allowed now'
 run allow "B edits in a worktree of the same repo" "$(ed B Edit "$WT" "$WT/a.txt")"
 run deny  "A is now refused in B's worktree" "$(ed A Edit "$WT" "$WT/a.txt")"
 run allow "B edits a file outside any repo" "$(ed B Write "$N" "$N/x.txt")"
@@ -78,6 +89,16 @@ git commit -m x')"
 run allow "B runs git status" "$(sh_ B "$R" 'git status')"
 run allow "B greps the log for commit" "$(sh_ B "$R" 'git log --grep=commit')"
 run allow "B commits in its worktree" "$(sh_ B "$WT" 'git commit -m x')"
+# what the refusal advises, from a session whose folder is the repo that A holds
+run allow "B commits in its worktree with a literal -C" "$(sh_ B "$R" "git -C $WT commit -m x")"
+run allow "B commits in its worktree with a quoted literal -C" "$(sh_ B "$R" "git -C \"$WT\" commit -m x")"
+run allow "B cds to its worktree, stages and commits" "$(sh_ B "$R" "cd $WT && git add a.txt && git commit -m x")"
+run allow "B lands with merge --ff-only in the repo" "$(sh_ B "$R" 'git merge --ff-only feat')"
+run allow "B lands with merge --ff-only and -C" "$(sh_ B "$WT" "git -C \"$R\" merge --ff-only feat")"
+# what it warns about: refused although the commit is in B's worktree
+run deny  "B commits with a variable as -C" "$(sh_ B "$R" "W=$WT; git -C \"\$W\" commit -m x")"
+run deny  "B cds and commits, then merges with -C the repo" "$(sh_ B "$R" "cd $WT && git commit -m x && git -C \"$R\" merge --ff-only feat")"
+run deny  "B adds a worktree with -C the repo, then stages in it" "$(sh_ B "$R" "git -C \"$R\" worktree add $T/wt2 -b two && git -C $T/wt2 add a.txt")"
 run allow "B runs a non-git command" "$(sh_ B "$R" 'ls -la')"
 
 echo "== expiry and release"
