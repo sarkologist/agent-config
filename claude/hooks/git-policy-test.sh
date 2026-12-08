@@ -805,6 +805,231 @@ t0=$(date +%s)
 run_case deny 3 Bash "$WT" "$(sh_ "$C4 bash -c \"$C4 bash -c '$C4 eval \\\"$C4 git add -A\\\"'\"")"
 check "nested shells after conditional cds stay fast" [ $(( $(date +%s) - t0 )) -lt 5 ]
 
+echo "== rule 5: discarding files that are committed as they stand"
+# $L is a checkout whose edits were committed on branch `work` in a worktree; the copies are left in $L
+L=$T/left LW=$T/left-wt
+q git init -b main "$L"
+mkdir "$L/dir" "$L/one"
+for f in a.txt b.txt c.txt "sp ace.txt" run.sh dir/d.txt dir/e.txt one/only.txt; do echo old > "$L/$f"; done
+q git -C "$L" add a.txt b.txt c.txt "sp ace.txt" run.sh dir one
+q git -C "$L" commit -m init
+q git -C "$L" worktree add -b work "$LW"
+left_edit() { for f in a.txt b.txt "sp ace.txt" run.sh dir/d.txt one/only.txt; do echo "new $f" > "$1/$f"; done; }
+left_edit "$L"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- a.txt')"   # not committed anywhere yet
+left_edit "$LW"
+q git -C "$LW" commit -am 'the work'
+echo "someone else's" > "$L/c.txt"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -q -- a.txt b.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git restore a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git restore -- a.txt b.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git restore --staged --worktree a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git restore -SW a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- "sp ace.txt"')"
+run_case allow "" Bash "$L" "$(sh_ "git restore 'sp ace.txt' a.txt")"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- sp\ ace.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- sp ace.txt')"
+run_case allow "" Bash "$L/dir" "$(sh_ 'git checkout -- d.txt ../a.txt')"
+run_case allow "" Bash / "$(sh_ "git -C $L checkout -- dir/d.txt")"
+run_case allow "" Bash / "$(sh_ "git -C $L/dir checkout -- d.txt")"
+run_case allow "" Bash / "$(sh_ "git -C $L checkout -- $L/a.txt")"
+run_case allow "" Bash / "$(sh_ "cd $L && git checkout -- a.txt && rm b.txt && git merge --ff-only work")"
+run_case allow "" Bash "$L" "$(jq -nc '{command:["bash","-lc","git checkout -- a.txt"]}')"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- b.txt; git checkout -- a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- dir/e.txt')"   # unchanged itself: nothing to lose
+# decided per file: one that is not committed as it stands refuses the lot
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- c.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- a.txt c.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore c.txt a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- a.txt; git checkout -- c.txt')"
+# folders, patterns and whatever else is not one plain file
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- .')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout .')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore .')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- one')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- one/')"
+run_case deny 5 Bash "$L" "$(sh_ "git checkout -- 'a*'")"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- [a].txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- ?.txt')"
+run_case deny 5 Bash "$L" "$(sh_ "git checkout -- ':(icase)A.TXT'")"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- :/a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- {a,b}.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- $F')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- $(cat list)')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- a.txt nonexistent.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- ""')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore')"
+echo untracked > "$L/new.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- new.txt')"
+rm "$L/new.txt"
+# other forms stay refused
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout work -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -f -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -f')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore --source=work a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore -s work a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore --pathspec-from-file=list a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore --recurse-submodules a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git reset --hard')"
+# the same content elsewhere does not count: another path, a stash, a detached commit, only the object
+cp "$L/a.txt" "$L/dir/e.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- dir/e.txt')"
+echo stashed > "$L/dir/e.txt"
+q git -C "$L" stash push -- dir/e.txt
+echo stashed > "$L/dir/e.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- dir/e.txt')"
+q git -C "$L" stash drop
+q git -C "$LW" switch --detach
+echo detached > "$LW/dir/e.txt"; q git -C "$LW" commit -am detached
+echo detached > "$L/dir/e.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- dir/e.txt')"
+q git -C "$LW" switch work
+echo loose > "$L/dir/e.txt"; q git -C "$L" hash-object -w dir/e.txt
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- dir/e.txt')"
+echo old > "$L/dir/e.txt"
+# an older commit of the branch counts, also from a merged branch
+echo newer > "$LW/a.txt"; q git -C "$LW" commit -am newer
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- a.txt')"
+# staged content has to be committed too
+echo staged > "$L/a.txt"; q git -C "$L" add a.txt; echo "new a.txt" > "$L/a.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore -SW a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- b.txt')"
+q git -C "$L" add a.txt
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git restore -SW a.txt')"
+echo "not committed" > "$L/a.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore --staged --worktree a.txt')"
+echo "new a.txt" > "$L/a.txt"; q git -C "$L" reset -- a.txt
+# a file mode is content as well; a deleted file or a symlink is not judged
+chmod +x "$L/run.sh"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- run.sh')"
+chmod -x "$L/run.sh"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- run.sh')"
+rm "$L/b.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- b.txt')"
+ln -s a.txt "$L/b.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- b.txt')"
+rm "$L/b.txt"; echo "new b.txt" > "$L/b.txt"
+# bytes that a clean filter drops are not in the commit
+printf 'a.txt text\n' > "$L/.git/info/attributes"; printf 'new a.txt\r\n' > "$L/a.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- a.txt')"
+rm "$L/.git/info/attributes"; echo "new a.txt" > "$L/a.txt"
+# what is checked must be what git finds: nothing before it that may change files, branches or folder
+run_case allow "" Bash "$L" "$(sh_ 'git diff --quiet work~1 -- a.txt && git status --short && echo same && git checkout -- a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'cmp a.txt <(git show work~1:a.txt) 2>/dev/null && git checkout -- a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'if git diff --quiet work~1 -- a.txt; then git checkout -- a.txt; fi')"
+run_case deny 5 Bash "$L" "$(sh_ 'echo x > a.txt; git checkout -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'mv notes.txt a.txt && git checkout -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'make; git checkout -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git branch -d work; git checkout -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git stash pop && git checkout -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git diff --output=a.txt; git checkout -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'for i in 1 2; do git checkout -- a.txt; echo x > a.txt; done')"
+run_case deny 5 Bash "$L" "$(sh_ 'echo() { git checkout -- a.txt; }; cp x a.txt; echo')"
+run_case deny 5 Bash "$L" "$(sh_ 'bash fill.sh; git checkout -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ "cd $T; cd -; git -C $L checkout -- a.txt")"
+run_case deny 5 Bash "$L" "$(sh_ "HOME=$T; git checkout -- a.txt")"
+run_case deny 5 Bash "$L" "$(sh_ "git --work-tree=$T/x checkout -- a.txt")"
+run_case deny 5 Bash "$L" "$(sh_ "git -c core.worktree=$T/x checkout -- a.txt")"
+run_case deny 5 Bash "$L" "$(sh_ "GIT_INDEX_FILE=$T/x git checkout -- a.txt")"
+run_case deny 5 Bash "$L" "$(sh_ "env -C $T/x git checkout -- a.txt")"
+# ... or the cd before it may not have run, or only in a subshell
+LC=$T/left-clone; q git clone "$L" "$LC"; echo lost > "$LC/a.txt"
+run_case allow "" Bash "$LC" "$(sh_ "cd $L && git checkout -- a.txt")"
+run_case allow "" Bash "$LC" "$(sh_ "cd $L || exit 1; git checkout -- a.txt")"
+run_case allow "" Bash "$LC" "$(sh_ "cd $T && cd left && git status | head -3; git checkout -- a.txt")"
+run_case allow "" Bash "$LC" "$(sh_ "(cd $L && git checkout -- a.txt)")"
+run_case allow "" Bash "$LC" "$(sh_ "git status || { cat x; }; cd $L; git checkout -- a.txt")"
+run_case deny 5 Bash "$LC" "$(sh_ "false && cd $L; git checkout -- a.txt")"
+run_case deny 5 Bash "$LC" "$(sh_ "true || cd $L; git checkout -- a.txt")"
+run_case deny 5 Bash "$LC" "$(sh_ "false && { cd $L; }; git checkout -- a.txt")"
+run_case deny 5 Bash / "$(sh_ "cd $LC || cd $L; git checkout -- a.txt")"
+run_case deny 5 Bash "$LC" "$(sh_ "cd $L | cat; git checkout -- a.txt")"
+run_case deny 5 Bash "$LC" "$(sh_ "cd $L & git checkout -- a.txt")"
+run_case deny 5 Bash "$LC" "$(sh_ "{ cd $L; pwd; } | cat; git checkout -- a.txt")"
+# ... or a command may run from text that is not read as commands
+run_case deny 5 Bash "$L" "$(sh_ 'cat <<EOF
+$(mv notes.txt a.txt)
+EOF
+git checkout -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'echo "${X:-$(mv notes.txt a.txt)}"; git checkout -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'echo $(( $(mv notes.txt a.txt) )); git checkout -- a.txt')"
+# git -C follows symlinks before .., so a path that is not what it reads like is not judged
+mkdir -p "$T/deep/er"; q git clone "$L" "$T/deep/left"; echo lost > "$T/deep/left/a.txt"; ln -s "$T/deep/er" "$T/ln"
+run_case deny 5 Bash / "$(sh_ "git -C $T/ln/../left checkout -- a.txt")"
+run_case allow "" Bash "$T" "$(sh_ "git -C deep/../left checkout -- a.txt")"
+# the refusal says what would do
+msg=$(jq -nc --arg c "$L" '{session_id:"test",tool_name:"Bash",cwd:$c,tool_input:{command:"git checkout -- a.txt c.txt"}}' | "$SH" "$HOOK")
+case $msg in *"c.txt is not committed"*"as a command of its own"*) ok=1 ;; *) ok=0 ;; esac
+check "the refusal names the file and the form that is allowed" [ $ok = 1 ]
+
+echo "== rule 5: a folder in a variable"
+# $L has edits that are committed (a.txt) and not (c.txt); $F is clean
+run_case deny 5 Bash / "$(sh_ "M=$L; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$L; git -C \$M reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$L; git -C \"\${M}\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$L && cd \"\$M\" && git reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$L
+cd \"\$M\"
+git reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=\"$L\"; git -C \"\$M\" checkout -- c.txt")"
+run_case deny 5 Bash / "$(sh_ "M='$L'; git -C \"\$M\" restore a.txt c.txt")"
+run_case allow "" Bash / "$(sh_ "M=$L; git -C \"\$M\" checkout -- a.txt && rm \"\$M/new\" && git -C \"\$M\" merge --ff-only work")"
+run_case allow "" Bash / "$(sh_ "M=$L; git -C \"\$M\" checkout -- \"\$M/a.txt\"")"
+run_case deny 5 Bash / "$(sh_ "M=$L; git -C \"\$M\" checkout -- \"\$M/c.txt\"")"
+run_case deny 5 Bash / "$(sh_ "M=$L; echo x > \"\$M/a.txt\"; git -C \"\$M\" checkout -- a.txt")"
+run_case deny 5 Bash / "$(sh_ "B=$T; M=\$B/left; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "B=$T; git -C \"\$B/left\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "B=$T M=\$B/left; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash "$T" "$(sh_ 'M=left; git -C "$M" reset --hard')"
+run_case deny 5 Bash / "$(sh_ "export M=$L; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$L; bash -c \"cd \$M && git reset --hard\"")"
+run_case deny 5 Bash / "$(sh_ "M=$L; (cd \"\$M\" && git reset --hard)")"
+run_case deny 5 Bash / "$(sh_ "M=$L; git -C \"\$M\" clean -fd")"
+run_case deny 5 Bash / "$(sh_ "M=$L; git -C \"\$M\" push --force origin main")"
+run_case deny 5 Bash / "$(sh_ "M=$L; git -C \"\$M\" stash clear")"
+HOME=$T run_case deny 5 Bash / "$(sh_ 'M=~/left; git -C "$M" reset --hard')"
+HOME=$T run_case deny 5 Bash / "$(sh_ 'M=$HOME/left; cd "$M" && git reset --hard')"
+HOME=$T run_case deny 5 Bash / "$(sh_ 'M="${HOME}/left" && git -C $M reset --hard')"
+HOME=$T run_case allow "" Bash / "$(sh_ 'M=~/left; git -C "$M" checkout -- a.txt')"
+HOME=$T/del run_case deny 5 Bash / "$(sh_ "HOME=$T; M=\$HOME/left; git -C \"\$M\" reset --hard")"
+# spaces and quotes in the folder
+q git clone "$L" "$T/le ft's"; echo lost > "$T/le ft's/a.txt"
+run_case deny 5 Bash / "$(sh_ "M=\"$T/le ft's\"; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=\"$T/le ft's\" && cd \"\$M\" && git checkout -- a.txt")"
+# the last assignment counts
+run_case deny 5 Bash / "$(sh_ "M=$F; M=$L; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; M=$F; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$F; git -C \"\$M\" status; M=$L; git -C \"\$M\" reset --hard; M=$F")"
+run_case deny 5 Bash / "$(sh_ "M=$L; (M=$F); git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$L; M=$F git status; git -C \"\$M\" reset --hard")"
+# not resolved, so allowed as before: no literal value, or not certainly this one
+run_case allow "" Bash / "$(sh_ 'git -C "$M" reset --hard')"
+run_case allow "" Bash / "$(sh_ "git -C \"\$M\" reset --hard; M=$L")"
+run_case allow "" Bash / "$(sh_ "M=$L; M=\$(pwd); git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; read -r M; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; for M in $F; do git -C \"\$M\" reset --hard; done")"
+run_case allow "" Bash / "$(sh_ "M=$L; if a; then M=$F; fi; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "a && M=$F || M=$L; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; M+=-wt; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; unset M; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "MM=$L; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; git -C \"\${M%/*}/free\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; echo \"git -C \$M reset --hard\"")"
+# harmless commands there stay allowed, and the other rules do not resolve variables
+run_case allow "" Bash / "$(sh_ "M=$L; git -C \"\$M\" status && git -C \"\$M\" merge --ff-only work")"
+run_case allow "" Bash / "$(sh_ "M=$L; cd \"\$M\" && git restore --staged a.txt")"
+run_case allow "" Bash / "$(sh_ "M=$R; git -C \"\$M\" commit -m x")"
+run_case allow "" Bash / "$(sh_ "M=$V; echo x > \"\$M/raw/a.md\"")"
+# resolving never hides what is refused without it
+run_case deny 5 Bash "$L" "$(sh_ "M=$F; git reset --hard")"
+run_case deny 5 Bash "$L" "$(sh_ 'F=a.txt; git checkout -- "$F"')"
+run_case deny 1 Bash "$R" "$(sh_ "M=$F; git commit -m x; git -C \"\$M\" status")"
+
 echo "== robustness"
 raw_case "empty stdin" ''
 raw_case "non-JSON stdin" 'not json {'
