@@ -36,6 +36,7 @@ Rules for working on this repository. What it holds and how it is wired up is in
   ```bash
   bash <your checkout>/claude/hooks/git-policy-test.sh
   bash <your checkout>/claude/hooks/checkout-lease-test.sh
+  bash <your checkout>/claude/hooks/test-slot-test.sh
   bash <your checkout>/feedback/interview-test.sh
   bash <your checkout>/shared-check-test.sh
   ```

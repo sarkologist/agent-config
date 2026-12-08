@@ -26,6 +26,8 @@ jobs:
         run: bash claude/hooks/git-policy-test.sh
       - name: checkout-lease tests
         run: bash claude/hooks/checkout-lease-test.sh
+      - name: test-slot tests
+        run: bash claude/hooks/test-slot-test.sh
       - name: agent-feedback interview tests
         run: bash feedback/interview-test.sh
       - name: shared-check CI-warning tests
