@@ -32,6 +32,8 @@ jobs:
         run: bash feedback/interview-test.sh
       - name: shared-check CI-warning tests
         run: bash shared-check-test.sh
+      - name: benchmark tests (no model)
+        run: bash bench/bench-test.sh
 
   shared-blocks:
     runs-on: ubuntu-latest

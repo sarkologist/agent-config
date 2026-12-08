@@ -22,6 +22,9 @@ under, the rules they share, and the checks that keep the setup honest.
   failed tool calls); a weekly task resumes a fork of each session that logged or showed something,
   asks it what happened and what would have helped, and opens a pull request with the changes it
   supports. See `feedback/`.
+- **`bench/`** measures whether a change to the rules or hooks changes what agents do: small tasks in
+  throwaway repositories, run headless under different versions of this config and judged by a script.
+  See `bench/README.md`.
 - **`shared/`** holds rule blocks that several repositories' `AGENTS.md` carry verbatim, with a drift
   check, because cloud sessions read only the repository's own file.
 - **`link.sh`** links each file into place where the reading app follows symlinks and keeps a checked
@@ -109,9 +112,10 @@ bash ~/.claude/hooks/test-slot-test.sh
 claude plugin test claude/skills/test-slot
 bash feedback/interview-test.sh           # interview.sh and agent-feedback.sh
 bash shared-check-test.sh                 # shared-check.sh's CI warnings
+bash bench/bench-test.sh                  # the benchmark's runner and checks; runs no model
 ```
 
-CI (`.github/workflows/checks.yml`) runs the five test scripts on macOS and Ubuntu, and the shared-block
+CI (`.github/workflows/checks.yml`) runs the six test scripts on macOS and Ubuntu, and the shared-block
 check against this repository's own copies, on every pull request and push to `main`. It doesn't run the
 mod's tests, which need Claude Code.
 

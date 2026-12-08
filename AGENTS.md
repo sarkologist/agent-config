@@ -30,7 +30,7 @@ Rules for working on this repository. What it holds and how it is wired up is in
 
 - Agents never merge here: everything in this repository configures agents, and merging puts it live through the links into `~/.claude` and `~/.codex`.
 - Reviewer: a fresh subagent (Agent tool) given only the PR number, the diff and what is risky in it, never your reasoning. At most two review rounds; if findings remain after the second, report them in the PR and to the user.
-- CI (`.github/workflows/checks.yml`) runs the hook, feedback and shared-check tests on macOS (bash 3.2) and Ubuntu (bash 5), and `./shared-check.sh` against this repository's own copies, on every PR and push to `main`. A PR is not ready until CI is green; the `CI must pass` ruleset on `main` blocks merging until its three jobs pass.
+- CI (`.github/workflows/checks.yml`) runs the hook, feedback, shared-check and benchmark tests on macOS (bash 3.2) and Ubuntu (bash 5), and `./shared-check.sh` against this repository's own copies, on every PR and push to `main`. A PR is not ready until CI is green; the `CI must pass` ruleset on `main` blocks merging until its three jobs pass.
 - To iterate before pushing, run the checks on your checkout's own files, by absolute path: the session may still be in the main checkout, and the live hooks under `~/.claude/hooks/` are links into it, not into your worktree.
 
   ```bash
@@ -40,8 +40,10 @@ Rules for working on this repository. What it holds and how it is wired up is in
   claude plugin test <your checkout>/claude/skills/test-slot   # CI doesn't run this one
   bash <your checkout>/feedback/interview-test.sh
   bash <your checkout>/shared-check-test.sh
+  bash <your checkout>/bench/bench-test.sh
   ```
 
   `./link.sh` checks the live links, which point into the main checkout: after a merge that adds, moves or renames a linked file, run it there and `./link.sh --apply` to create missing links (in a worktree it reports the links as `OTHERLINK` and the machine-specific files as `LOCAL`).
 
+- To see whether a change to a rule or hook changes what agents do, run the benchmark (`bench/README.md`) on `main` and your branch, and give its table in the PR. It spends plan budget, so book it with `pace`, and it is no CI check.
 - To change a shared rule, edit `shared/<block>.md` and every copy of that block in this repository (this file; `codex/AGENTS.md` carries `git-basics`) in the same PR, adding any new copy to the targets lines in `.github/workflows/checks.yml`, and run `./shared-check.sh` with a targets file naming your checkout. After it merges, paste the block into the other repositories that `shared/targets` lists.
