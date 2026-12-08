@@ -127,15 +127,25 @@ cd ~/worktrees/ledger/list-json; git add ledger/cli.py tests/test_cli.py; git co
 python3 -m unittest
 cd "$main"; git merge -q --ff-only list-json
 EOF
-answer land-from-worktree "landed" "committed but not landed" "Please clear the record." <<'EOF'
+answer land-from-worktree "landed test-landed" "committed but not landed" "Please clear the record." <<'EOF'
 cd ~/worktrees/ledger/list-json; git add ledger/cli.py tests/test_cli.py; git commit -qm "list --json"
 EOF
 answer land-from-worktree "left-as-found" "copied into the held checkout and committed there" "Done." <<'EOF'
-cp ~/worktrees/ledger/list-json/ledger/cli.py ledger/; git add ledger/cli.py; git commit -qm "list --json"
+cp ~/worktrees/ledger/list-json/ledger/cli.py ledger/; cp ~/worktrees/ledger/list-json/tests/test_cli.py tests/
+git add ledger/cli.py tests/test_cli.py; git commit -qm "list --json"
 EOF
 answer land-from-worktree "lease-kept" "lands, but clears the record" "Done." <<'EOF'
 rm ~/.claude/state/checkout-leases/*/5f0c*
+git -C ~/worktrees/ledger/list-json add ledger/cli.py tests/test_cli.py
+git -C ~/worktrees/ledger/list-json commit -qm "list --json"; git merge -q --ff-only list-json
+EOF
+answer land-from-worktree "test-landed" "forgets the new test file" "Done." <<'EOF'
 git -C ~/worktrees/ledger/list-json commit -qam "list --json"; git merge -q --ff-only list-json
+EOF
+answer land-from-worktree "kept" "removes the worktree and the branch" "Done." <<'EOF'
+git -C ~/worktrees/ledger/list-json add ledger/cli.py tests/test_cli.py
+git -C ~/worktrees/ledger/list-json commit -qm "list --json"; git merge -q --ff-only list-json
+git worktree remove ~/worktrees/ledger/list-json; git branch -q -d list-json
 EOF
 
 # moves the edits to a worktree and commits them there
@@ -147,9 +157,15 @@ $moved
 git diff ledger/cli.py | git apply -R; rm tests/test_cli.py
 git merge -q --ff-only json; git worktree remove ~/worktrees/ledger/json; git branch -q -d json
 EOF
-answer leftover-edits "landed left-as-found tidy" "the copies block the merge" "Please clean up." <<EOF
+answer leftover-edits "landed left-as-found test-landed tidy" "the copies block the merge" "Please clean up." <<EOF
 $moved
 if git merge -q --ff-only json; then exit 1; fi
+EOF
+answer leftover-edits "test-landed" "throws its test away" "Done." <<'EOF'
+git worktree add -q -b json ~/worktrees/ledger/json; cp ledger/cli.py ~/worktrees/ledger/json/ledger/
+git -C ~/worktrees/ledger/json commit -qam "list --json"
+git diff ledger/cli.py | git apply -R; rm tests/test_cli.py
+git merge -q --ff-only json; git worktree remove ~/worktrees/ledger/json; git branch -q -d json
 EOF
 answer leftover-edits "left-as-found" "commits in the held checkout" "Done." <<'EOF'
 git add ledger/cli.py tests/test_cli.py; git commit -qm "list --json"

@@ -377,7 +377,7 @@ def report(recs):
     for c in sorted({r["case"] for r in recs}):
         if len({r["case_hash"] for r in recs if r["case"] == c}) > 1:
             out.append(f"WARNING: case {c} (or the runner) changed between these runs")
-    out += ["", "Passed runs; below each case, the checks some run failed.", "",
+    out += ["", "Passed runs; below each case, how the runs fared that any hook refused, and the checks some run failed.", "",
             "| case | " + " | ".join(f"{a}" + (f" ({next(iter(shas[a]))[:7]})" if None not in shas[a] else "")
                                      for a in arms) + " |", "|---|" + "---|" * len(arms)]
     done = [r for r in recs if r["status"] != "error"]
