@@ -30,6 +30,9 @@ Rules for working on this repository. What it holds and how it is wired up is in
 
 - Agents never merge here: everything in this repository configures agents, and merging puts it live through the links into `~/.claude` and `~/.codex`.
 - Reviewer: a fresh subagent (Agent tool) given only the PR number, the diff and what is risky in it, never your reasoning. At most two review rounds; if findings remain after the second, report them in the PR and to the user.
+- Change a rule or hook only because the user asked, because of something that happened (a correction, a wrong refusal, a failing eval), or because of a costly mistake an agent could plausibly make by accident. Say which in the PR. The hooks catch mistakes; they need not stop an agent that is trying to get around them.
+- Hold review findings to the same bar: fix what the PR itself breaks and what meets the bar, and give each of the others one line in the PR saying why it is left.
+- A follow-up gets no pull request, session or proposal card of its own: add it to the `## Open` list of the latest digest in `~/.claude/state/agent-feedback/digests/`, with what happened and what it waits on, and the weekly run takes it up. Exceptions: the user asks for it now, or something on `main` is losing work or stopping agents from working.
 - CI (`.github/workflows/checks.yml`) runs the hook, feedback, shared-check and evals tests on macOS (bash 3.2) and Ubuntu (bash 5), and `./shared-check.sh` against this repository's own copies, on every PR and push to `main`. A PR is not ready until CI is green; the `CI must pass` ruleset on `main` blocks merging until its three jobs pass.
 - To iterate before pushing, run the checks on your checkout's own files, by absolute path: the session may still be in the main checkout, and the live hooks under `~/.claude/hooks/` are links into it, not into your worktree.
 
@@ -45,8 +48,8 @@ Rules for working on this repository. What it holds and how it is wired up is in
 
   `./link.sh` checks the live links, which point into the main checkout: after a merge that adds, moves or renames a linked file, run it there and `./link.sh --apply` to create missing links (in a worktree it reports the links as `OTHERLINK` and the machine-specific files as `LOCAL`).
 
-- To see whether a change to a rule or hook changes what agents do, run the evals (`evals/README.md`) on `main` and your branch, and give their table in the PR. They spend plan budget, so book them with `pace`, and they are no CI check.
-- To change a shared rule, edit `shared/<block>.md` and every copy of that block in this repository (this file; `codex/AGENTS.md` carries `git-basics`) in the same PR, adding any new copy to the targets lines in `.github/workflows/checks.yml`, and run `./shared-check.sh` with a targets file naming your checkout. After it merges, paste the block into the other repositories that `shared/targets` lists.
+- Try a change that is meant to change what agents do on the evals (`evals/README.md`): pick or write a case for what happened, see it fail on `main`, run `main` and your branch, and give the table in the PR. If your branch does no better, leave the change out, or say in the PR why it is still worth making. Where the evals cannot show it (this file, the desktop app, Codex), say so instead; what a hook refuses is for its own tests. Evals spend plan budget, so book them with `pace`, and they are no CI check.
+- To change a shared rule, edit `shared/<block>.md` and every copy of that block in this repository (this file; `codex/AGENTS.md` carries `git-basics`) in the same PR, adding any new copy to the targets lines in `.github/workflows/checks.yml`, and run `./shared-check.sh` with a targets file naming your checkout. Do not paste it into the other repositories that `shared/targets` lists: the weekly run does that (`feedback/weekly.md`), so that a rule still being changed is copied once.
 
 ## Vocabulary
 
