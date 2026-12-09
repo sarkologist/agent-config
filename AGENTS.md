@@ -29,10 +29,10 @@ Rules for working on this repository. What it holds and how it is wired up is in
 ## This repository
 
 - Agents never merge here: everything in this repository configures agents, and merging puts it live through the links into `~/.claude` and `~/.codex`.
-- Reviewer: a fresh subagent (Agent tool) given only the PR number, the diff and what is risky in it, never your reasoning. At most two review rounds; if findings remain after the second, report them in the PR and to the user.
 - Change a rule or hook only because the user asked, because of something that happened (a correction, a wrong refusal, a failing eval), or because of a costly mistake an agent could plausibly make by accident. Say which in the PR. The hooks catch mistakes; they need not stop an agent that is trying to get around them.
 - Hold review findings to the same bar: fix what is wrong in what the PR adds or changes when it is used in an ordinary way, and anything else that meets the bar. Give each of the others one line in the PR saying why it is left.
 - A follow-up gets no pull request, session or proposal card of its own: add it to the `## Open` list of the latest digest in `~/.claude/state/agent-feedback/digests/`, with what happened and what it waits on, and the weekly run takes it up. Exceptions: the user asks for it now, or something on `main` is losing work or stopping agents from working.
+- Reviewer: a fresh subagent (Agent tool) given only the PR number, the diff and what is risky in it, never your reasoning. At most two review rounds; if findings remain after the second, report them in the PR and to the user.
 - CI (`.github/workflows/checks.yml`) runs the hook, feedback and shared-check tests on macOS (bash 3.2) and Ubuntu (bash 5), and `./shared-check.sh` against this repository's own copies, on every PR and push to `main`. A PR is not ready until CI is green; the `CI must pass` ruleset on `main` blocks merging until its three jobs pass.
 - To iterate before pushing, run the checks on your checkout's own files, by absolute path: the session may still be in the main checkout, and the live hooks under `~/.claude/hooks/` are links into it, not into your worktree.
 
