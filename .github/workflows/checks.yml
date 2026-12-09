@@ -40,6 +40,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: no /Users/<name>/ or /home/<name>/ paths in tracked files
+        # This repository is public: no tracked file may name a real home directory.
+        run: |
+          rc=0; git grep -nE '(^|[^A-Za-z0-9_.-])/(Users|home)/[A-Za-z][A-Za-z0-9_.-]*([^A-Za-z0-9_.-]|$)' || rc=$?
+          case $rc in
+            0) echo "tracked files name a home directory; use ~ or \$HOME instead"; exit 1 ;;
+            1) ;;
+            *) echo "git grep failed ($rc)"; exit 1 ;;
+          esac
       - name: shared blocks match this repository's copies
         env:
           GH_TOKEN: ${{ github.token }}   # read-only, for shared-check's CI-ruleset warnings

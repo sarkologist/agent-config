@@ -897,7 +897,10 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
   done
   is_allowlisted "$RI_CDIR" || return
   [ $all = 1 ] && deny 1 "git push --all/--mirror in allowlisted repo $RI_TOP would include its default branch ($RI_DEFS)"
-  [ -n "$hit" ] && deny 1 "git push targets '$hit', the default branch of allowlisted repo $RI_TOP; push a feature branch instead"
+  case $hit in
+    *'*'*) deny 1 "git push with wildcard refspec '$hit' in allowlisted repo $RI_TOP: wildcards are not checked against its default branch ($RI_DEFS); name the branches to push instead" ;;
+    ?*) deny 1 "git push targets '$hit', the default branch of allowlisted repo $RI_TOP; push a feature branch instead" ;;
+  esac
   [ "$AL_PUSHOK" = 1 ] && return
   if is_cloud && [ $all = 0 ] && [ -z "$hit" ]; then return; fi
   deny 2 "git push from allowlisted (public) repo $RI_TOP needs the user's consent: a push flag on its line in $REPOS_FILE, which only the user adds (cloud sessions may push non-default branches without it)"
