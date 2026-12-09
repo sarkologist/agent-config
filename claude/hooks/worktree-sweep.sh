@@ -36,7 +36,8 @@ REGEN=" node_modules .venv venv __pycache__ dist build out _site .next .nuxt .ou
 .spago output test-results .spec-results playwright-report web-ext-artifacts "
 
 now() { date +%s; }
-mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null; }
+# GNU first: GNU `stat -f` means file system status and succeeds with other output.
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
 
 if [ "${1:-}" = hook ]; then
   cat >/dev/null 2>&1
