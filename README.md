@@ -4,19 +4,21 @@ How I run coding agents (Claude Code and Codex) across my repositories: the guar
 under, the rules they share, and the checks that keep the setup honest.
 
 - **`git-policy.sh`** is a pre-action hook. In every repository it blocks git commands that lose
-  what a `git revert` cannot bring back (force pushes, deleting unmerged branches, git's own ways of
+  what a `git revert` cannot bring back (force pushes, deleting unmerged branches, the usual ways of
   discarding uncommitted or stashed work, rewriting history wholesale or wiping the reflog), actions
   that reach beyond git (releases, workflow runs and tag pushes that start one, adding or repointing
   a git remote, deleting or renaming a repository or changing its visibility), and blanket staging,
   which sweeps in edits that are not the agent's. It blocks writes to raw-source folders listed in
-  `git-policy.immutable`. In repositories listed in `git-policy.repos` (meant for public ones, where a
-  push publishes) it also blocks `git commit` on the default branch, pushes to it and any pull request
-  merge, and a push waits for the owner's recorded consent (cloud sessions may push other branches
-  without it); while any repository is listed, a merge whose target it cannot tell is blocked
-  everywhere. Everything else is allowed, so agents are not slowed by rules that guard nothing. A
-  revert undoes most of it; the exceptions are pushes to public repositories, `gh` actions such as
-  comments, and deleting or overwriting files outside git (`rm`, `git rm -f`, redirection), which
-  loses uncommitted edits as well as untracked files. 783 tests.
+  `git-policy.immutable`. For checkouts listed in `git-policy.repos` (meant for public repositories,
+  where a push publishes) it also blocks, in that checkout and its worktrees but not in other clones,
+  `git commit` on the default branch and pushes to it, and makes a push wait for the owner's recorded
+  consent (cloud sessions may push other branches without it); it blocks any `gh` merge of a pull
+  request into such a repository, from any clone, and, while any checkout is listed, a `gh` merge
+  whose target it cannot tell. The desktop app's auto-merge tool is not covered. Everything else is
+  allowed, so agents are not slowed by rules that guard nothing. A revert undoes most of it; the
+  exceptions are pushes to public repositories, `gh` actions such as comments, deleting or
+  overwriting files outside git (`rm`, `git rm -f`, redirection), which loses uncommitted edits as
+  well as untracked files, and `git reset --merge`. 783 tests.
 - **`checkout-lease.sh`** keeps two agent sessions out of one checkout. A session claims a checkout
   just by editing in it; a second session is refused and sent to a git worktree. Nothing to remember,
   so nothing to forget. 65 tests.
