@@ -132,8 +132,8 @@ repository carries which block, read at which ref. `./shared-check.sh` reports a
 missing or differs. It also asks GitHub, through `gh` and so over the network, about each target
 repository with CI, as the `pr-workflow` block asks: `NOCHECKS` when its default branch requires no
 checks, `STALE` when it requires one that no longer runs, `IDLE` when no check runs at all, and
-`SKIPPED` when gh cannot answer or the repository is exempt. To change a rule, edit the block here first, then paste it into each
-repository under that repository's own workflow.
+`SKIPPED` when gh cannot answer or the repository is exempt. To change a rule, edit the block here; the weekly run
+(`feedback/weekly.md`) then pastes it into each repository under that repository's own workflow.
 
 ## Left out
 
