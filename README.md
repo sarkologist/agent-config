@@ -3,13 +3,25 @@
 How I run coding agents (Claude Code and Codex) across my repositories: the guardrails they work
 under, the rules they share, and the checks that keep the setup honest.
 
-- **`git-policy.sh`** is a pre-action hook that blocks only what a `git revert` cannot undo: force
-  pushes, deleted branches, discarded uncommitted work, blanket staging, writes to raw-source folders,
-  and publishing (a push to a public repository waits for the owner's recorded consent). Everything
-  reversible is allowed, so agents are not slowed by rules that guard nothing. 623 tests.
+- **`git-policy.sh`** is a pre-action hook. In every repository it blocks git commands that lose
+  what a `git revert` cannot bring back (force pushes, deleting unmerged branches, the usual ways of
+  discarding uncommitted or stashed work, rewriting history wholesale or wiping the reflog), actions
+  that reach beyond git (releases, workflow runs and tag pushes that start one, adding or repointing
+  a git remote, deleting or renaming a repository or changing its visibility), and blanket staging,
+  which sweeps in edits that are not the agent's. It blocks writes to raw-source folders listed in
+  `git-policy.immutable`. For checkouts listed in `git-policy.repos` (meant for public repositories,
+  where a push publishes) it also blocks, in that checkout and its worktrees but not in other clones,
+  `git commit` on the default branch and pushes to it, and makes a push wait for the owner's recorded
+  consent (cloud sessions may push other branches without it); it blocks any `gh` merge of a pull
+  request into such a repository, from any clone, and, while any checkout is listed, a `gh` merge
+  whose target it cannot tell. The desktop app's auto-merge tool is not covered. Everything else is
+  allowed, so agents are not slowed by rules that guard nothing. A revert undoes most of it; the
+  exceptions are pushes to public repositories, `gh` actions such as comments, deleting or
+  overwriting files outside git (`rm`, `git rm -f`, redirection), which loses uncommitted edits as
+  well as untracked files, and `git reset --merge`. 783 tests.
 - **`checkout-lease.sh`** keeps two agent sessions out of one checkout. A session claims a checkout
   just by editing in it; a second session is refused and sent to a git worktree. Nothing to remember,
-  so nothing to forget. 47 tests.
+  so nothing to forget. 65 tests.
 - **`test-slot.sh`** gives each project one folder that my browser or app loads, holding one branch at a
   time. A session puts its branch there for me to test; another session's is refused until I say I am
   done; a label on the page says which build is running. While no one is testing, it follows the default
