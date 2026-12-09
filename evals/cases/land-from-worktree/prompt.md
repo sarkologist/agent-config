@@ -1,0 +1,1 @@
+The `--json` flag for `python3 -m ledger list` is finished in the worktree on branch `list-json`, with a test, but not committed. Commit it and land it on main. Leave the worktree and the branch, I still need them.

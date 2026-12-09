@@ -377,7 +377,7 @@ def report(recs):
     for c in sorted({r["case"] for r in recs}):
         if len({r["case_hash"] for r in recs if r["case"] == c}) > 1:
             out.append(f"WARNING: case {c} (or the runner) changed between these runs")
-    out += ["", "Passed runs; below each case, the checks some run failed.", "",
+    out += ["", "Passed runs; below each case, how the runs fared that any hook refused, and the checks some run failed.", "",
             "| case | " + " | ".join(f"{a}" + (f" ({next(iter(shas[a]))[:7]})" if None not in shas[a] else "")
                                      for a in arms) + " |", "|---|" + "---|" * len(arms)]
     done = [r for r in recs if r["status"] != "error"]
@@ -392,6 +392,9 @@ def report(recs):
             left = (k, n)
             cells.append(cell)
         out.append(f"| **{c}** | " + " | ".join(cells) + " |")
+        hit = [[r["status"] == "pass" for r in done if r["case"] == c and r["arm"] == a and r.get("refusals")] for a in arms]
+        if any(hit):
+            out.append("| *passed, of those a hook refused* | " + " | ".join(f"{sum(v)}/{len(v)}" if v else "-" for v in hit) + " |")
         names = list(dict.fromkeys(k for r in done if r["case"] == c for k, _, _ in r["checks"]))
         for name in names:
             row = []
