@@ -5,18 +5,20 @@
 #   worktree-sweep.sh run [--dry-run]   sweep now; print one line per worktree: REMOVED, KEPT or WOULD REMOVE
 #   worktree-sweep.sh hook              Claude Code SessionStart hook: if the last sweep started more than
 #                                       $WORKTREE_SWEEP_INTERVAL seconds ago (default 20 hours), start one in
-#                                       the background, logging to $STATE/log. Prints nothing; always exits 0.
+#                                       the background, detached from the terminal, logging to $STATE/log.
+#                                       Prints nothing; always exits 0.
 #
 # Looks at each linked worktree directly under $WORKTREE_SWEEP_ROOT (default ~/worktrees) or one level
 # below it (~/worktrees/<repo>/<name>). It follows the cleanup steps of the git-basics rule, and removes
 # a worktree only when all of these hold; otherwise it says why it kept it:
 #   - a branch is checked out, and the worktree has no uncommitted or untracked changes;
-#   - no agent session changed it in the last $CHECKOUT_LEASE_TTL seconds (checkout-lease.sh's records);
+#   - no agent session changed it in the last $CHECKOUT_LEASE_TTL seconds (checkout-lease.sh's records),
+#     and the worktree was made, and its branch last moved, over $WORKTREE_SWEEP_SETTLE seconds ago
+#     (default 2 hours: a session may make a worktree and wait on the user before its first edit);
 #   - gh shows a pull request into the default branch merged at the branch's current tip, or the tip
-#     is in the remote's default branch and the branch has commits of its own (its reflog moved since
-#     it was created) and has not moved for an hour, so that a worktree just made is not taken;
-#   - ignored files that are not build output or dependencies (.env, local config) fit in
-#     $WORKTREE_SWEEP_MAX_BACKUP_KB (default 51200); they are copied to $STATE/backup/ first.
+#     is in the remote's default branch and the branch's reflog has a commit made on it;
+#   - ignored files that are not dependencies or build output (.env, local config) fit in
+#     $WORKTREE_SWEEP_MAX_BACKUP_KB (default 51200) and copy cleanly to $STATE/backup/, first.
 # Then: `git worktree remove` (no --force), the local branch deleted only if still at that tip, and the
 # remote branch, if still there at that tip, deleted with a lease on it, after moving any open pull
 # request based on it to the default branch. The main checkout's working tree is never touched.
@@ -30,9 +32,9 @@ INTERVAL=${WORKTREE_SWEEP_INTERVAL:-72000}
 MAX_KB=${WORKTREE_SWEEP_MAX_BACKUP_KB:-51200}
 LEASE_DIR=${CHECKOUT_LEASE_DIR:-$HOME/.claude/state/checkout-leases}
 TTL=${CHECKOUT_LEASE_TTL:-1200}
-SETTLE=${WORKTREE_SWEEP_SETTLE:-3600}
-# Ignored paths that are rebuilt, not backed up: any path with one of these as a component.
-REGEN=" node_modules .venv venv __pycache__ dist build out _site .next .nuxt .output .cache .parcel-cache .turbo target coverage .pytest_cache .mypy_cache .ruff_cache .eleventy-cache .wrangler .gradle .DS_Store \
+SETTLE=${WORKTREE_SWEEP_SETTLE:-7200}
+# Wholly ignored directories with these names are rebuilt, not backed up.
+REGEN=" node_modules .venv venv __pycache__ dist build out _site .next .nuxt .output .cache .parcel-cache .turbo target coverage .pytest_cache .mypy_cache .ruff_cache .eleventy-cache .wrangler .gradle \
 .spago output test-results .spec-results playwright-report web-ext-artifacts "
 
 now() { date +%s; }
@@ -45,22 +47,38 @@ if [ "${1:-}" = hook ]; then
   last=$(mtime "$STATE/last-run"); last=${last:-0}
   [ $(( $(now) - last )) -lt "$INTERVAL" ] && exit 0
   touch "$STATE/last-run"
-  { printf '== %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"; } >> "$STATE/log" 2>/dev/null
-  nohup bash "$0" run >> "$STATE/log" 2>&1 < /dev/null &
+  printf '== %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "$STATE/log" 2>/dev/null
+  # A new session has no terminal, so ssh and credential helpers fail instead of prompting on the user's.
+  if command -v setsid >/dev/null 2>&1; then
+    setsid nohup bash "$0" run >> "$STATE/log" 2>&1 < /dev/null &
+  elif command -v perl >/dev/null 2>&1; then
+    nohup perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' bash "$0" run >> "$STATE/log" 2>&1 < /dev/null &
+  else
+    nohup bash "$0" run >> "$STATE/log" 2>&1 < /dev/null &
+  fi
   exit 0
 fi
 
 [ "${1:-}" = run ] || { echo "usage: worktree-sweep.sh run [--dry-run] | hook" >&2; exit 2; }
 DRY=0; [ "${2:-}" = --dry-run ] && DRY=1
+export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
 
 mkdir -p "$STATE" || exit 1
-# One sweep at a time; a lock older than an hour is left from a killed run.
-if ! mkdir "$STATE/lock" 2>/dev/null; then
-  l=$(mtime "$STATE/lock"); l=${l:-0}
-  if [ $(( $(now) - l )) -gt 3600 ]; then rm -rf "$STATE/lock"; mkdir "$STATE/lock" 2>/dev/null || exit 0
-  else echo "another sweep is running"; exit 0
+# One sweep at a time. The lock holds the sweep's pid; a lock whose process is gone is taken over,
+# through a rename so that only one taker wins.
+lock() {
+  local p l
+  if mkdir "$STATE/lock" 2>/dev/null; then echo $$ > "$STATE/lock/pid"; return 0; fi
+  p=$(cat "$STATE/lock/pid" 2>/dev/null)
+  if [ -n "$p" ]; then kill -0 "$p" 2>/dev/null && return 1
+  else l=$(mtime "$STATE/lock"); [ $(( $(now) - ${l:-0} )) -lt 60 ] && return 1   # just made, pid not yet written
   fi
-fi
+  mv "$STATE/lock" "$STATE/lock.stale.$$" 2>/dev/null || return 1
+  rm -rf "$STATE/lock.stale.$$"
+  mkdir "$STATE/lock" 2>/dev/null || return 1
+  echo $$ > "$STATE/lock/pid"
+}
+lock || { echo "another sweep is running"; exit 0; }
 trap 'rm -rf "$STATE/lock"' EXIT
 [ $DRY = 1 ] || touch "$STATE/last-run"
 
@@ -92,16 +110,19 @@ ghrepo() {
   if [ "$host" = github.com ]; then echo "$path"; else echo "$host/$path"; fi
 }
 
-# regen PATH: a rebuilt path (dependencies, build output)
+# regen ENTRY: a wholly ignored directory that is rebuilt (dependencies, build output), or .DS_Store
 regen() {
-  local c IFS=/
-  for c in ${1%/}; do case $REGEN in *" $c "*) return 0 ;; esac; done
+  local c
+  case $1 in
+    .DS_Store|*/.DS_Store) return 0 ;;
+    */) c=${1%/}; c=${c##*/}; case $REGEN in *" $c "*) return 0 ;; esac ;;
+  esac
   return 1
 }
 
 sweep() {  # sweep WORKTREE
   W=$1
-  local M common B T DR0 D DR R rem merged pr_num gh_ok push PUSHR ign keep list kb bdir rt nums n
+  local M common gd B T DR0 D DR R rem merged pr_num gh_ok PUSHR ign list kb bdir listf rt made n nums
   [ "$(git -C "$W" rev-parse --show-toplevel 2>/dev/null)" = "$W" ] || return
   common=$(git -C "$W" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return
   case $common in */.git) M=${common%/.git} ;; *) kept "its repository is bare"; return ;; esac
@@ -110,32 +131,39 @@ sweep() {  # sweep WORKTREE
   [ -z "$(git -C "$W" status --porcelain 2>/dev/null)" ] || { kept "uncommitted or untracked changes"; return; }
   leased "$W" && { kept "a session changed it in the last $((TTL / 60)) minutes"; return; }
   T=$(git -C "$M" rev-parse -q --verify "refs/heads/$B") || { kept "branch $B not found"; return; }
+  # When the worktree was made (its commondir file is written then), and when the branch last moved.
+  gd=$(git -C "$W" rev-parse --absolute-git-dir 2>/dev/null)
+  made=$(mtime "$gd/commondir"); made=${made:-$(now)}
+  rt=$(git -C "$M" reflog show -1 --date=unix --format=%gd "refs/heads/$B" 2>/dev/null | sed -n 's/.*@{\([0-9]*\)}$/\1/p')
+  rt=${rt:-$made}
+  [ $(( $(now) - made )) -ge "$SETTLE" ] && [ $(( $(now) - rt )) -ge "$SETTLE" ] \
+    || { kept "made or moved in the last $((SETTLE / 60)) minutes"; return; }
 
   # The default branch and the remote it tracks.
-  DR0=origin; git -C "$M" remote get-url origin >/dev/null 2>&1 || DR0=$(git -C "$M" remote | head -1)
+  DR0=origin; git -C "$M" config remote.origin.url >/dev/null 2>&1 || DR0=$(git -C "$M" remote | head -1)
   [ -n "$DR0" ] || { kept "the repository has no remote"; return; }
   D=$(git -C "$M" ls-remote --symref "$DR0" HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD$|\1|p')
   [ -n "$D" ] || { kept "could not read $DR0's default branch"; return; }
   [ "$B" = "$D" ] && { kept "it has the default branch checked out"; return; }
   DR=$(git -C "$M" config "branch.$D.remote" 2>/dev/null); DR=${DR:-$DR0}
   git -C "$M" fetch -q "$DR" "+refs/heads/$D:refs/remotes/$DR/$D" 2>/dev/null || { kept "could not fetch $DR"; return; }
-  R=$(ghrepo "$(git -C "$M" remote get-url "$DR")")
+  # The raw URL (`remote get-url` applies insteadOf); empty for a local path, where there are no PRs.
+  R=$(ghrepo "$(git -C "$M" config "remote.$DR.url")")
 
   merged= gh_ok=0
-  rem=$(cd "$M" && gh pr list ${R:+-R "$R"} --head "$B" --state merged --limit 100 --json number,headRefOid,baseRefName \
-        -q ".[] | select(.headRefOid == \"$T\" and .baseRefName == \"$D\") | .number" 2>/dev/null) && gh_ok=1
-  pr_num=$(printf '%s\n' "$rem" | head -1)
-  [ -n "$pr_num" ] && merged="pull request #$pr_num merged"
+  if [ -n "$R" ]; then
+    rem=$(cd "$M" && gh pr list -R "$R" --head "$B" --state merged --limit 100 --json number,headRefOid,baseRefName \
+          -q ".[] | select(.headRefOid == \"$T\" and .baseRefName == \"$D\") | .number" 2>/dev/null) && gh_ok=1
+    pr_num=$(printf '%s\n' "$rem" | head -1)
+    [ -n "$pr_num" ] && merged="pull request #$pr_num merged"
+  fi
   if [ -z "$merged" ] && git -C "$M" merge-base --is-ancestor "$T" "refs/remotes/$DR/$D" 2>/dev/null; then
-    n=$(git -C "$M" reflog show --format=%ct "refs/heads/$B" 2>/dev/null | wc -l | tr -d ' ')
-    rt=$(git -C "$M" reflog show -1 --format=%ct "refs/heads/$B" 2>/dev/null); rt=${rt:-$(now)}
-    if [ "${n:-0}" -gt 1 ] && [ $(( $(now) - rt )) -ge "$SETTLE" ]; then merged="in $DR/$D"
-    elif [ "${n:-0}" -le 1 ]; then kept "no commits of its own yet"; return
-    else kept "it moved in the last $((SETTLE / 60)) minutes"; return
-    fi
+    git -C "$M" reflog show --format=%gs "refs/heads/$B" 2>/dev/null | grep -q '^commit' \
+      || { kept "no commits made on it"; return; }
+    merged="in $DR/$D"
   fi
   if [ -z "$merged" ]; then
-    if [ $gh_ok = 1 ]; then kept "not merged at its current tip"; else kept "not in $DR/$D, and gh could not be asked"; fi
+    if [ $gh_ok = 1 ]; then kept "not merged at its current tip"; else kept "not in $DR/$D, and no pull request could be asked for"; fi
     return
   fi
 
@@ -154,14 +182,21 @@ sweep() {  # sweep WORKTREE
 
   if [ $DRY = 1 ]; then echo "WOULD REMOVE $W ($B, $merged)${list:+; would back up: $(printf '%s' "$list" | tr '\n' ' ')}"; return; fi
 
+  bdir=
   if [ -n "$list" ]; then
     bdir="$STATE/backup/$(basename "$M")/$B-$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$bdir" && (cd "$W" && printf '%s' "$list" | tr '\n' '\0' | xargs -0 tar cf - 2>/dev/null) | (cd "$bdir" && tar xf -) \
-      || { kept "could not back up its ignored files to $bdir"; return; }
+    listf="$bdir.list"
+    mkdir -p "$bdir" && printf '%s' "$list" > "$listf" \
+      && (cd "$W" && tar cf "$bdir.tar" -T "$listf" 2>/dev/null) \
+      && (cd "$bdir" && tar xf "$bdir.tar" 2>/dev/null) \
+      || { rm -rf "$bdir" "$bdir.tar" "$listf"; kept "could not copy its ignored files aside: $(printf '%s' "$list" | tr '\n' ' ')"; return; }
+    rm -f "$bdir.tar" "$listf"
   fi
 
-  push=$(git -C "$M" rev-parse --abbrev-ref "$B@{push}" 2>/dev/null); PUSHR=${push%/"$B"}
-  [ "$PUSHR" = "$push" ] && PUSHR=
+  # Where the branch was pushed: its push ref, else the remotes git would push it to.
+  PUSHR=$(git -C "$M" rev-parse --abbrev-ref "$B@{push}" 2>/dev/null)
+  case $PUSHR in */"$B") PUSHR=${PUSHR%/"$B"} ;; *) PUSHR= ;; esac
+  [ -n "$PUSHR" ] || PUSHR=$(git -C "$M" config "branch.$B.pushRemote" || git -C "$M" config remote.pushDefault || git -C "$M" config "branch.$B.remote" || echo "$DR")
 
   git -C "$M" worktree remove "$W" 2>/dev/null || { kept "git worktree remove refused"; return; }
   echo "REMOVED $W ($B, $merged)${bdir:+; ignored files copied to $bdir}"
@@ -169,26 +204,27 @@ sweep() {  # sweep WORKTREE
   else echo "        left branch $B: it moved"; return
   fi
 
-  [ -n "$PUSHR" ] || { echo "        no push remote recorded for $B; remote branch not checked"; return; }
   git -C "$M" fetch -q --prune "$PUSHR" 2>/dev/null
   rt=$(git -C "$M" ls-remote "$PUSHR" "refs/heads/$B" 2>/dev/null | cut -f1)
   [ -n "$rt" ] || return
   [ "$rt" = "$T" ] || { echo "        left $PUSHR/$B: it is at ${rt:0:7}, not ${T:0:7}"; return; }
-  R=$(ghrepo "$(git -C "$M" remote get-url "$PUSHR")")
-  nums=$(cd "$M" && gh pr list ${R:+-R "$R"} --base "$B" --state open --json number -q '.[].number' 2>/dev/null) \
-    || { echo "        left $PUSHR/$B: could not list pull requests based on it"; return; }
-  for n in $nums; do
-    (cd "$M" && gh pr edit "$n" ${R:+-R "$R"} --base "$D" >/dev/null 2>&1) \
-      && echo "        moved pull request #$n onto $D" \
-      || { echo "        left $PUSHR/$B: could not move pull request #$n onto $D"; return; }
-  done
+  R=$(ghrepo "$(git -C "$M" config "remote.$PUSHR.url")")
+  if [ -n "$R" ]; then
+    nums=$(cd "$M" && gh pr list -R "$R" --base "$B" --state open --json number -q '.[].number' 2>/dev/null) \
+      || { echo "        left $PUSHR/$B: could not list pull requests based on it"; return; }
+    for n in $nums; do
+      (cd "$M" && gh pr edit "$n" -R "$R" --base "$D" >/dev/null 2>&1) \
+        && echo "        moved pull request #$n onto $D" \
+        || { echo "        left $PUSHR/$B: could not move pull request #$n onto $D"; return; }
+    done
+  fi
   git -C "$M" push -q "--force-with-lease=refs/heads/$B:$T" "$PUSHR" --delete "$B" 2>/dev/null \
     && echo "        deleted $PUSHR/$B" || echo "        left $PUSHR/$B: the push was refused"
 }
 
 [ -d "$ROOT" ] || exit 0
 for d in "$ROOT"/* "$ROOT"/*/*; do
-  [ -f "$d/.git" ] || continue
+  [ -e "$d/.git" ] || continue
   sweep "$(cd "$d" && pwd -P)"
 done
 exit 0

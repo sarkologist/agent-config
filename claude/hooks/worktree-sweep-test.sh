@@ -26,7 +26,7 @@ while [ $# -gt 0 ]; do
   case $1 in --head) head=$2; shift ;; --base) base=$2; shift ;; -q) q=$2; shift ;; --state) state=$2; shift ;; -R|--json|--limit) shift ;; esac
   shift
 done
-if [ "$*" = "" ] && [ -n "$head" ]; then f=$FAKE_GH/merged-$head
+if [ -n "$head" ]; then f=$FAKE_GH/merged-$head
 elif [ -n "$base" ] && [ -n "$q" ]; then f=$FAKE_GH/based-$base
 else exit 0
 fi
@@ -74,7 +74,9 @@ M=$T/repo WT=$WORKTREE_SWEEP_ROOT/repo
 q git init -q -b main "$M"
 commit "$M" README one
 q git clone -q --bare "$M" "$T/origin.git"
-q git -C "$M" remote add origin "$T/origin.git"
+# origin looks like a GitHub repository to the sweep (and to gh), and is the bare repository to git.
+q git -C "$M" remote add origin https://github.com/o/r.git
+q git -C "$M" config "url.$T/origin.git.insteadOf" https://github.com/o/r.git
 q git -C "$M" fetch -q origin
 q git -C "$M" branch -u origin/main main
 q git -C "$T/origin.git" symbolic-ref HEAD refs/heads/main
@@ -136,17 +138,27 @@ echo $(( $(date +%s) - 5000 )) > "$CHECKOUT_LEASE_DIR/abc/s1"
 sweep
 t "removed once the lease is old" has "REMOVED $WT/leased"
 
-echo "== just made: no commits of its own"
+echo "== no commits made on it"
 q git -C "$M" worktree add -b fresh "$WT/fresh" origin/main
+q git -C "$M" worktree add -b ffwd "$WT/ffwd" origin/main~1
+q git -C "$WT/ffwd" merge -q --ff-only origin/main
 sweep
-t "kept" has "KEPT    $WT/fresh: no commits of its own yet"
-t "stays" test -d "$WT/fresh"
+t "just made: kept" has "KEPT    $WT/fresh: no commits made on it"
+t "fast-forwarded onto main: kept" has "KEPT    $WT/ffwd: no commits made on it"
+t "both stay" test -d "$WT/fresh" -a -d "$WT/ffwd"
 
-echo "== moved within the settle time"
-wt recent; land recent
+echo "== settle time: by when it was made and moved, not commit dates"
+q git -C "$M" worktree add -b oldcommit "$WT/oldcommit" origin/main
+printf 'x\n' > "$WT/oldcommit/old.txt"; q git -C "$WT/oldcommit" add old.txt
+GIT_COMMITTER_DATE='2020-01-01T00:00:00' GIT_AUTHOR_DATE='2020-01-01T00:00:00' q git -C "$WT/oldcommit" commit -m old
+q git -C "$WT/oldcommit" push -q origin oldcommit; land oldcommit
 OUT=$(WORKTREE_SWEEP_SETTLE=3600 "$SH" "$TOOL" run 2>&1)
-t "kept" has "KEPT    $WT/recent: it moved in the last 60 minutes"
-sweep; t "removed without it" has "REMOVED $WT/recent"
+t "an old commit, just made: kept" has "KEPT    $WT/oldcommit: made or moved in the last 60 minutes"
+wt ghfresh; squash ghfresh; merged_pr ghfresh 21 "$(tip ghfresh)"
+OUT=$(WORKTREE_SWEEP_SETTLE=3600 "$SH" "$TOOL" run 2>&1)
+t "merged by gh, just made: kept too" has "KEPT    $WT/ghfresh: made or moved in the last 60 minutes"
+sweep; t "removed once settled" has "REMOVED $WT/oldcommit"
+t "both" has "REMOVED $WT/ghfresh"
 
 echo "== detached"
 q git -C "$M" worktree add --detach "$WT/detached" origin/main
@@ -171,6 +183,23 @@ t "node_modules not copied" test ! -e "$b/node_modules"
 t "only dependencies: removed, nothing copied" has "REMOVED $WT/deps (deps, in origin/main)"
 t "no backup for it" test ! -e "$WORKTREE_SWEEP_STATE/backup/repo/deps-"*
 
+echo "== ignored files inside a directory named like build output"
+wt nested; mkdir -p "$WT/nested/build"; echo FROM build > "$WT/nested/build/Dockerfile"
+q git -C "$WT/nested" add build/Dockerfile; q git -C "$WT/nested" commit -m build; q git -C "$WT/nested" push -q origin nested; land nested
+echo KEY=2 > "$WT/nested/build/.env"
+sweep
+t "removed" has "REMOVED $WT/nested"
+b=$(ls -d "$WORKTREE_SWEEP_STATE"/backup/repo/nested-* 2>/dev/null | head -1)
+t "build/.env copied" grep -qx KEY=2 "$b/build/.env"
+
+echo "== a backup that fails"
+wt unreadable; land unreadable; echo K=3 > "$WT/unreadable/.env"; chmod 000 "$WT/unreadable/.env"
+sweep
+t "kept" has "KEPT    $WT/unreadable: could not copy its ignored files aside"
+t "file stays" test -e "$WT/unreadable/.env"
+t "no partial backup left" test ! -e "$WORKTREE_SWEEP_STATE/backup/repo/unreadable-"*
+chmod 600 "$WT/unreadable/.env"
+
 echo "== remote branch moved on"
 wt remmoved; land remmoved; S=$(tip remmoved)
 q git -C "$T/land" fetch -q origin; q git -C "$T/land" checkout -q -B remmoved origin/remmoved
@@ -186,13 +215,29 @@ printf '[{"number":12}]' > "$T/gh/based-base"
 : > "$T/gh/calls"
 sweep
 t "moved onto main" has "moved pull request #12 onto main"
-t "gh edit called" grep -q "gh pr edit 12 --base main" "$T/gh/calls"
+t "gh edit called on the push remote's repository" grep -q "gh pr edit 12 -R o/r --base main" "$T/gh/calls"
 t "then deleted" not remote_has base
+
+echo "== pushed without -u, tracking origin/main"
+q git -C "$M" worktree add -b nou "$WT/nou" origin/main
+commit "$WT/nou" nou.txt nou; q git -C "$WT/nou" push -q origin nou; land nou
+sweep
+t "removed" has "REMOVED $WT/nou"
+t "remote branch found and deleted" not remote_has nou
+
+echo "== a local-path remote: no pull requests to ask for"
+q git clone -q "$T/origin.git" "$T/plain"
+q git -C "$T/plain" worktree add -b plainb "$WORKTREE_SWEEP_ROOT/plain/plainb" origin/main
+commit "$WORKTREE_SWEEP_ROOT/plain/plainb" p.txt p; q git -C "$WORKTREE_SWEEP_ROOT/plain/plainb" push -q -u origin plainb; land plainb
+: > "$T/gh/calls"
+sweep
+t "removed" has "REMOVED $WORKTREE_SWEEP_ROOT/plain/plainb"
+t "gh not asked about it" not grep -q plainb "$T/gh/calls"
 
 echo "== gh unavailable"
 wt nogh; squash nogh
 OUT=$(GH_FAIL=1 "$SH" "$TOOL" run 2>&1)
-t "kept" has "KEPT    $WT/nogh: not in origin/main, and gh could not be asked"
+t "kept" has "KEPT    $WT/nogh: not in origin/main, and no pull request could be asked for"
 wt noghland; land noghland
 OUT=$(GH_FAIL=1 "$SH" "$TOOL" run 2>&1)
 t "ancestor test still works" has "REMOVED $WT/noghland"
@@ -202,12 +247,19 @@ q git -C "$M" worktree add -b top "$WORKTREE_SWEEP_ROOT/top" origin/main
 commit "$WORKTREE_SWEEP_ROOT/top" top.txt top; q git -C "$WORKTREE_SWEEP_ROOT/top" push -q origin top; land top
 sweep
 t "found and removed" has "REMOVED $WORKTREE_SWEEP_ROOT/top"
-t "the main checkout is not swept" not has "$M:"
+q git clone -q "$T/origin.git" "$WORKTREE_SWEEP_ROOT/clone"
+sweep
+t "a main checkout under the root is passed over" not has "$WORKTREE_SWEEP_ROOT/clone"
+t "and left alone" test -d "$WORKTREE_SWEEP_ROOT/clone/.git"
 
 echo "== lock"
 mkdir "$WORKTREE_SWEEP_STATE/lock"
-sweep; t "a second sweep stops" has "another sweep is running"
-rmdir "$WORKTREE_SWEEP_STATE/lock"
+sweep; t "a lock just made stops a second sweep" has "another sweep is running"
+sleep 300 & live=$!; echo $live > "$WORKTREE_SWEEP_STATE/lock/pid"
+sweep; t "so does one whose process runs" has "another sweep is running"
+kill $live 2>/dev/null; wait $live 2>/dev/null
+sweep; t "one whose process is gone is taken over" not has "another sweep is running"
+t "and released" test ! -e "$WORKTREE_SWEEP_STATE/lock"
 
 echo "== hook"
 rm -f "$WORKTREE_SWEEP_STATE/last-run" "$WORKTREE_SWEEP_STATE/log"
