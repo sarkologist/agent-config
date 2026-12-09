@@ -72,6 +72,9 @@ says "says the fast-forward merge is allowed" 'That merge is allowed now'
 says "says to rebase, and merge only where the default branch is checked out" 'rebase onto that branch and, if the main checkout is on it, run git merge --ff-only <branch> there (if it is on another branch, leave yours and say so)'
 says "says to ask for the record to be cleared only as a last resort" 'Only if you must work in '
 says "names the pull request" 'through its pull request, or'
+says "says its own leftover copies may be discarded, and when" 'Discarding those is allowed too, once each file as it stands there is committed on your branch'
+says "says how to remove a new file" 'remove a new, untracked one with rm, once cmp shows it is the same as the committed file'
+says "says to leave the edits of others" 'Never discard edits you did not make; if a file holds any, leave it and say so'
 run allow "B edits in a worktree of the same repo" "$(ed B Edit "$WT" "$WT/a.txt")"
 run deny  "A is now refused in B's worktree" "$(ed A Edit "$WT" "$WT/a.txt")"
 run allow "B edits a file outside any repo" "$(ed B Write "$N" "$N/x.txt")"
@@ -103,6 +106,34 @@ run deny  "B commits with a variable as -C" "$(sh_ B "$R" "W=\"$WT\"; git -C \"\
 run deny  "B cds and commits, then merges with -C the repo" "$(sh_ B "$R" "cd \"$WT\" && git commit -m x && git -C \"$R\" merge --ff-only feat")"
 run deny  "B adds a worktree with -C the repo, then stages in it" "$(sh_ B "$R" "git -C \"$R\" worktree add \"$T/wt2\" -b two && git -C \"$T/wt2\" add a.txt")"
 run allow "B runs a non-git command" "$(sh_ B "$R" 'ls -la')"
+
+echo "== discarding leftover copies, as the refusal says"
+# The command is taken from the refusal and judged by the git-policy.sh beside this hook.
+POLICY=$(dirname "$HOOK")/git-policy.sh
+: > "$T/none"
+policy() {  # policy <allow|deny> DESC COMMAND
+  GIT_POLICY_REPOS=$T/none GIT_POLICY_IMMUTABLE=$T/none HOOK=$POLICY run "$1" "$2" "$(sh_ B "$R" "$3")"
+}
+check() { if eval "$2"; then PASS=$((PASS+1)); echo "PASS $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; fi; }
+form=${reason#*in a command of its own (}; form=${form%%)*}
+discard=${form%'<file>...'}a.txt
+top=$(git -C "$R" rev-parse --show-toplevel)
+check "the refusal gives a command for the checkout" '[ "$form" = "git -C \"$top\" checkout -- <file>..." ]'
+echo mine >> "$R/a.txt"
+policy deny  "git-policy refuses it before the copy is committed" "$discard"
+once=$(GIT_POLICY_REPOS=$T/none GIT_POLICY_IMMUTABLE=$T/none "$SH" "$POLICY" <<< "$(sh_ B "$R" "$discard")" | jq -r .hookSpecificOutput.permissionDecisionReason)
+check "git-policy's refusal gives the same form" 'case $once in *"${form/"\"$top\""//full/path}"*"as a command of its own"*) ;; *) false ;; esac'
+cp "$R/a.txt" "$WT/a.txt"
+q git -C "$WT" add a.txt
+q git -C "$WT" commit -m mine
+echo theirs >> "$R/a.txt"
+policy deny  "git-policy refuses it while the file also holds an edit of another session" "$discard"
+cp "$WT/a.txt" "$R/a.txt"
+check "the leftover copy blocks the merge" '! q git -C "$R" merge --ff-only feat'
+policy allow "git-policy allows it once the copy is committed on the branch" "$discard"
+run allow "so does this hook" "$(sh_ B "$R" "$discard")"
+q eval "$discard"
+check "after it the merge goes through" 'q git -C "$R" merge --ff-only feat'
 
 echo "== expiry and release"
 printf '%s\n' $(( $(date +%s) - 1300 )) > "$(lease_of "$R")/A"
