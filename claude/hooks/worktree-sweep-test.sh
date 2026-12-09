@@ -9,7 +9,7 @@ TD=${TMPDIR:-/tmp}
 T=$(mktemp -d "${TD%/}/worktree-sweep-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P)
 trap 'rm -rf "${T:?}"' EXIT
-export WORKTREE_SWEEP_ROOT=$T/worktrees WORKTREE_SWEEP_STATE=$T/state CHECKOUT_LEASE_DIR=$T/leases
+export WORKTREE_SWEEP_ROOT=$T/worktrees WORKTREE_SWEEP_STATE=$T/state CHECKOUT_LEASE_DIR=$T/leases GIT_POLICY_REPOS=$T/git-policy.repos
 export WORKTREE_SWEEP_SETTLE=0
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
@@ -26,7 +26,7 @@ while [ $# -gt 0 ]; do
   case $1 in --head) head=$2; shift ;; --base) base=$2; shift ;; -q) q=$2; shift ;; --state) state=$2; shift ;; -R|--json|--limit) shift ;; esac
   shift
 done
-if [ -n "$head" ]; then f=$FAKE_GH/merged-$head
+if [ -n "$head" ]; then f=$FAKE_GH/$state-$head   # merged-B, open-B
 elif [ -n "$base" ] && [ -n "$q" ]; then f=$FAKE_GH/based-$base
 else exit 0
 fi
@@ -46,7 +46,8 @@ sweep() { OUT=$("$SH" "$TOOL" run "$@" 2>&1); RC=$?; }
 commit() { printf '%s\n' "$3" > "$1/$2"; q git -C "$1" add "$2"; q git -C "$1" commit -m "$2: $3"; }   # commit DIR FILE TEXT
 tip() { git -C "$M" rev-parse "$1"; }
 remote_has() { git -C "$T/origin.git" rev-parse -q --verify "refs/heads/$1" >/dev/null; }
-merged_pr() { printf '[{"number":%s,"headRefOid":"%s","baseRefName":"%s"}]' "$2" "$3" "${4:-main}" > "$T/gh/merged-$1"; }   # merged_pr BRANCH NUM SHA [BASE]
+merged_pr() { printf '[{"number":%s,"headRefOid":"%s","baseRefName":"%s"}]' "$2" "$3" "${4:-main}" > "$T/gh/merged-$1"; }
+open_pr() { printf '[{"number":%s}]' "$2" > "$T/gh/open-$1"; }   # open_pr BRANCH NUM: an open pull request with it as head   # merged_pr BRANCH NUM SHA [BASE]
 # wt NAME: a worktree on branch NAME with one commit, pushed with upstream set
 wt() {
   q git -C "$M" worktree add -b "$1" "$WT/$1" origin/main
@@ -159,6 +160,22 @@ OUT=$(WORKTREE_SWEEP_SETTLE=3600 "$SH" "$TOOL" run 2>&1)
 t "merged by gh, just made: kept too" has "KEPT    $WT/ghfresh: made or moved in the last 60 minutes"
 sweep; t "removed once settled" has "REMOVED $WT/oldcommit"
 t "both" has "REMOVED $WT/ghfresh"
+wt oldwt; land oldwt; touch -t 202001010000 "$(git -C "$WT/oldwt" rev-parse --absolute-git-dir)/commondir"
+OUT=$(WORKTREE_SWEEP_SETTLE=3600 "$SH" "$TOOL" run 2>&1)
+t "made long ago, branch just moved: kept" has "KEPT    $WT/oldwt: made or moved in the last 60 minutes"
+
+echo "== untracked files hidden by status.showUntrackedFiles=no"
+wt hidden; land hidden; q git -C "$M" config status.showUntrackedFiles no; echo n > "$WT/hidden/notes.txt"
+sweep
+t "kept" has "KEPT    $WT/hidden: uncommitted or untracked changes"
+q git -C "$M" config --unset status.showUntrackedFiles
+
+echo "== commits reset away"
+wt resetaway; commit "$WT/resetaway" lost.txt lost; q git -C "$WT/resetaway" reset -q --hard origin/main
+q git -C "$T/land" fetch -q origin; q git -C "$T/land" checkout -q main; q git -C "$T/land" reset -q --hard origin/main
+commit "$T/land" any.txt any; q git -C "$T/land" push -q origin main; q git -C "$WT/resetaway" merge -q --ff-only origin/main
+sweep
+t "kept" has "KEPT    $WT/resetaway: its reflog names commits not in origin/main"
 
 echo "== detached"
 q git -C "$M" worktree add --detach "$WT/detached" origin/main
@@ -167,7 +184,7 @@ t "kept" has "KEPT    $WT/detached: no branch checked out"
 
 echo "== ignored files"
 q git -C "$T/land" fetch -q origin; q git -C "$T/land" checkout -q main; q git -C "$T/land" reset -q --hard origin/main
-printf '.env\nnode_modules/\n' > "$T/land/.gitignore"; q git -C "$T/land" add .gitignore; q git -C "$T/land" commit -m ignore; q git -C "$T/land" push -q origin main
+printf '.env\nnode_modules/\n*.local\n' > "$T/land/.gitignore"; q git -C "$T/land" add .gitignore; q git -C "$T/land" commit -m ignore; q git -C "$T/land" push -q origin main
 q git -C "$M" fetch -q origin
 wt envfile; land envfile; echo SECRET=1 > "$WT/envfile/.env"; mkdir -p "$WT/envfile/node_modules/x"; echo y > "$WT/envfile/node_modules/x/y"
 wt deps; land deps; mkdir -p "$WT/deps/node_modules/x"; echo y > "$WT/deps/node_modules/x/y"
@@ -199,6 +216,32 @@ t "kept" has "KEPT    $WT/unreadable: could not copy its ignored files aside"
 t "file stays" test -e "$WT/unreadable/.env"
 t "no partial backup left" test ! -e "$WORKTREE_SWEEP_STATE/backup/repo/unreadable-"*
 chmod 600 "$WT/unreadable/.env"
+
+echo "== names git quotes"
+wt quoted; land quoted; echo Q=1 > "$WT/quoted/café.local"; echo D=1 > "$WT/quoted/-C.local"
+sweep
+t "removed" has "REMOVED $WT/quoted"
+b=$(ls -d "$WORKTREE_SWEEP_STATE"/backup/repo/quoted-* 2>/dev/null | head -1)
+t "café.local copied" grep -qx Q=1 "$b/café.local"
+t "-C.local copied" grep -qx D=1 "$b/-C.local"
+
+echo "== an open pull request has the branch as head"
+wt backport; land backport; open_pr backport 30
+sweep
+t "worktree removed" has "REMOVED $WT/backport"
+t "remote branch left" has "left origin/backport: open pull request #30 has it as head"
+t "still there" remote_has backport
+
+echo "== git-policy.repos lists the repository without push"
+wt policy; land policy; echo "$M" > "$GIT_POLICY_REPOS"
+sweep
+t "worktree removed" has "REMOVED $WT/policy"
+t "remote branch left" has "left origin/policy: git-policy.repos needs the user's consent"
+t "still there" remote_has policy
+wt policy2; land policy2; printf '%s\tpush\n' "$M" > "$GIT_POLICY_REPOS"
+sweep
+t "with push: deleted" not remote_has policy2
+rm -f "$GIT_POLICY_REPOS"
 
 echo "== remote branch moved on"
 wt remmoved; land remmoved; S=$(tip remmoved)
@@ -270,8 +313,8 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -e "$WT/viahoo
 t "sweeps in the background" test ! -e "$WT/viahook"
 t "logs it" grep -q "REMOVED $WT/viahook" "$WORKTREE_SWEEP_STATE/log"
 wt again; land again
-OUT=$(echo '{}' | "$SH" "$TOOL" hook 2>&1); sleep 1
-t "not again within the interval" test -d "$WT/again"
+OUT=$(echo '{}' | "$SH" "$TOOL" hook 2>&1); sleep 2
+t "not again within the interval" test "$(grep -c '^== ' "$WORKTREE_SWEEP_STATE/log")" = 1 -a -d "$WT/again"
 OUT=$(echo '{}' | WORKTREE_SWEEP_INTERVAL=0 "$SH" "$TOOL" hook 2>&1)
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -e "$WT/again" ] || break; sleep 0.5; done
 t "again once due" test ! -e "$WT/again"

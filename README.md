@@ -21,7 +21,7 @@ under, the rules they share, and the checks that keep the setup honest.
   when a pull request merges, so the cleanup they promised was left undone (13 of 18 worktrees on
   2026-12-09). It keeps any worktree with uncommitted work, one a session changed recently, or one whose
   branch moved after the merge, and copies ignored files such as `.env` aside first. Log in
-  `~/.claude/state/worktree-sweep/`. 65 tests.
+  `~/.claude/state/worktree-sweep/`. 78 tests.
 - **Agent feedback** collects what agents run into, so rules and the harness improve from what they
   hit instead of what I guess. Hooks log every refusal; agents log rules that were unclear, conflicting
   or bent, and harness gaps, with one command (`agent-feedback.sh`); a weekly scan of the transcripts
