@@ -99,7 +99,16 @@ for f in "$dir"/*; do
   if [ "$age" -lt "$TTL" ]; then
     mins=$((age / 60))
     repo=$(basename "$target")
-    jq -nc --arg r "checkout-lease: session $other changed $target $mins min ago and may still be working there. Move your work to a git worktree under ~/worktrees/$repo/ (git -C \"$target\" worktree add \"\$HOME/worktrees/$repo/<branch>\" -b <branch>) and continue there, using absolute paths into it. In the Claude desktop app, also call change_directory with that folder so the app shows where you are working (not EnterWorktree: the app ignores it, and it blocks git in the main checkout). If that session has finished, ask the user to clear its record ($f)." \
+    # The example path is written out, without $HOME, because agents copy its form and a variable is not read above.
+    r="checkout-lease: session $other changed $target $mins min ago and may still be working there."
+    r="$r Move your work to a git worktree under ~/worktrees/$repo/ (git -C \"$target\" worktree add \"$HOME/worktrees/$repo/<branch>\" -b <branch>) and continue there, using absolute paths into it."
+    r="$r In the Claude desktop app, also call change_directory with that folder so the app shows where you are working (not EnterWorktree: the app ignores it, and it blocks git in the main checkout)."
+    r="$r In git commands write that folder out: git -C /full/path commit ..., or cd /full/path && ... at the very start. This hook cannot read a variable (git -C \"\$W\") and takes such a command as meant for the session's folder; if that is what happened here, only write the folder out. It goes by the first git -C in a command, so run git for two checkouts in separate tool calls."
+    # The git command is the one that git-policy.sh rule 5 allows ($ONCE there); checkout-lease-test.sh runs both commands below through that hook.
+    r="$r If you have uncommitted edits of your own in $target, they would block landing. Check with git diff that those files hold only your edits, copy them to the worktree (it must start from the same commit, as with the command above) and commit them unchanged. Then discard the copies in $target before you edit further or rebase. That is allowed, although edits there are refused: name the files, in a command of its own, git -C \"$target\" checkout -- <file>... (allowed once each file as it stands is committed on your branch); for a new, untracked file, cmp \"<worktree>/<file>\" \"$target/<file>\" && rm \"$target/<file>\". Never commit or discard edits you did not make: if a file holds any, take only your own part to the worktree, leave the file as it is and say so."
+    r="$r Once the work is committed in the worktree, land it the repository's way: through its pull request, or, where it commits to the default branch directly, rebase onto that branch and, if the main checkout is on it, run git merge --ff-only <branch> there (if it is on another branch, leave yours and say so). That merge is allowed now: only edits, git add and git commit are refused."
+    r="$r Only if you must work in $target itself and that session has finished, ask the user to clear its record ($f)."
+    jq -nc --arg r "$r" \
       '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
     # log the refusal after printing it, for at most 3 seconds
     f_log=$(dirname "${BASH_SOURCE[0]}")/agent-feedback.sh
