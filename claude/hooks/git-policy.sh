@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # git-policy.sh: PreToolUse hook for Claude Code and Codex. Denies:
-#   rule 1 default-branch:  git commit/push or gh pr merge targeting the default branch of an allowlisted repo
+#   rule 1 default-branch:  git commit/push targeting the default branch of an allowlisted repo; merging a
+#                           pull request there (gh pr merge, with -R, a PR URL or GH_REPO too; gh api REST or
+#                           GraphQL merges; not the desktop app's set_auto_merge tool, which is not Bash)
 #   rule 2 push-consent:    any git push in an allowlisted repo whose entry lacks the `push` flag
 #   rule 3 blanket-staging: git add -A/--all/./:/ and git commit -a/--all, in any repo
 #   rule 4 immutable-dir:   Edit/Write/apply_patch/shell writes to paths under immutable globs
@@ -11,7 +13,12 @@
 #                           Deleting a branch (branch -D, push --delete) is allowed once nothing would be lost:
 #                           its tip is in the default branch, or a pull request into the default branch merged
 #                           at exactly that tip (so squash and rebase merges count; asks gh). A push that
-#                           only deletes may carry --force-with-lease=<ref>:<sha>, which narrows it further
+#                           only deletes may carry --force-with-lease=<ref>:<sha>, which narrows it further.
+#                           Discarding named files (checkout -- FILE..., restore FILE...) is allowed once each
+#                           file as it stands, in the working tree and the index, is in a commit on a local
+#                           branch at the same path, in a command of a few simple forms (safe_discard).
+#                           A variable set to literal text earlier in the command (M=/path; git -C "$M" ...) is
+#                           read as if written out, in a second pass that can only add rule 5 denials
 #   rule 6 outward:         effects beyond git or a wider audience: git remote add/set-url; tag pushes where
 #                           a workflow runs on tags; gh repo delete/rename/edit --visibility/create --public;
 #                           gh release create/edit/delete/upload; gh workflow run
@@ -33,17 +40,12 @@
 #   non-empty (or GIT_POLICY_CLOUD=1), pushes not targeting the default branch are allowed.
 #
 # Input: hook JSON on stdin. Output: one deny JSON line when a rule fires, else nothing.
+# Each denial is also logged by agent-feedback.sh, beside this script, if it is there.
 # Always exits 0; internal errors (bad JSON, missing git/jq) allow silently.
 # Also handles MultiEdit/NotebookEdit and Codex shell tools named shell/local_shell/exec_command.
 #
-# Claude, ~/.claude/settings.json:
-#   "hooks": { "PreToolUse": [
-#     { "matcher": "Bash",       "hooks": [ { "type": "command", "command": "~/.claude/hooks/git-policy.sh" } ] },
-#     { "matcher": "Edit|Write", "hooks": [ { "type": "command", "command": "~/.claude/hooks/git-policy.sh" } ] } ] }
-# Codex, ~/.codex/hooks.json (same shape; matcher Edit|Write maps to apply_patch):
-#   { "hooks": { "PreToolUse": [
-#     { "matcher": "Bash",       "hooks": [ { "type": "command", "command": "~/.claude/hooks/git-policy.sh" } ] },
-#     { "matcher": "Edit|Write", "hooks": [ { "type": "command", "command": "~/.claude/hooks/git-policy.sh" } ] } ] } }
+# Registration: reference/claude-settings.example.json (Claude Code) and codex/hooks.example.json
+# (Codex; matcher Edit|Write covers apply_patch). Codex runs it only while trusted: see README.
 
 export LC_ALL=C
 set -f
@@ -52,6 +54,8 @@ REPOS_FILE=${GIT_POLICY_REPOS:-$HOME/.claude/hooks/git-policy.repos}
 GH=${GIT_POLICY_GH:-gh}
 GH_SECS=${GIT_POLICY_GH_SECS:-10}
 GITCMDS=0   # git and gh commands seen so far in this tool call
+VPASS=      # set in the second pass, which reads variables (rule 5 only)
+VARS=$'\n'  # NAME=value lines, the latest first; an empty value is not known
 OTHERDIR=   # set when a command runs in a directory the parser does not follow (env -C, sudo -D)
 IMM_FILE=${GIT_POLICY_IMMUTABLE:-$HOME/.claude/hooks/git-policy.immutable}
 OPC=$'\035'   # prefix of operator tokens (redirections, subshell markers)
@@ -66,10 +70,10 @@ data=$(jq -r '
            elif . == null then "" else tostring end;
   (.tool_input) as $raw
   | ($raw | if type == "object" then . else {} end) as $ti
-  | @sh "TOOL=\(.tool_name | str) HCWD=\(.cwd | str) WDIR=\($ti.workdir | str) CMD=\(($ti.command // $ti.cmd) | str) FPATH=\(($ti.file_path // $ti.notebook_path) | str) PATCH=\([$ti.command, $ti.patch, $ti.input, $raw] | map(select(type == "string" and . != "")) | (.[0] // ""))"
+  | @sh "SID=\(.session_id | str) TOOL=\(.tool_name | str) HCWD=\(.cwd | str) WDIR=\($ti.workdir | str) CMD=\(($ti.command // $ti.cmd) | str) FPATH=\(($ti.file_path // $ti.notebook_path) | str) PATCH=\([$ti.command, $ti.patch, $ti.input, $raw] | map(select(type == "string" and . != "")) | (.[0] // ""))"
 ' 2>/dev/null) || exit 0
 [ -n "$data" ] || exit 0
-TOOL= HCWD= WDIR= CMD= FPATH= PATCH=
+SID= TOOL= HCWD= WDIR= CMD= FPATH= PATCH=
 eval "$data"
 
 case $TOOL in
@@ -87,9 +91,20 @@ emit() {
   esac
   jq -nc --arg r "git-policy rule $DENY_N ($name): $DENY_MSG" \
     '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
+  log_denial "git-policy rule $DENY_N ($name)" "$DENY_MSG"
   exit 0
 }
+# log_denial SUBJECT NOTE: record the refusal for feedback/interview.sh, after the decision is
+# printed, for at most 3 seconds; never changes the decision
+log_denial() {
+  local f
+  f=$(dirname "${BASH_SOURCE[0]}")/agent-feedback.sh
+  [ -f "$f" ] || return 0
+  ( AGENT_FEEDBACK_SESSION=$SID AGENT_FEEDBACK_CWD=$HCWD AGENT_FEEDBACK_COMMAND=${CMD:-${FPATH:-$PATCH}} \
+    perl -e 'alarm shift; exec @ARGV' 3 "$BASH" "$f" denial "$1" "$2" </dev/null; : ) >/dev/null 2>&1
+}
 deny() {
+  [ -n "$VPASS" ] && [ "$1" != 5 ] && return
   if [ -z "$DENY_N" ] || [ "$1" -lt "$DENY_N" ]; then DENY_N=$1 DENY_MSG=$2; fi
   [ "$DENY_N" = 1 ] && emit
 }
@@ -225,7 +240,7 @@ is_protected() {
 check_paths() {
   local what=$1 base=$2 p
   shift 2
-  [ $# -gt 0 ] || return
+  [ $# -gt 0 ] && [ -z "$VPASS" ] || return
   load_imm
   [ $NIM -gt 0 ] || return
   for p in "$@"; do
@@ -271,26 +286,35 @@ command -v git >/dev/null 2>&1 || GIT_MISSING=1
 
 # Tokenizer (awk, linear time). Splits into segments on ; && || | & newline ( ) { } $( ` ,
 # honours '...' "..." \ quoting, skips comments and heredoc bodies, and prints bash
-# assignments: T[i]=token, SS[s]/SE[s]=token range of segment s. Operator tokens start
-# with \035 (">", ">>", "&>", ">|", ">&", "<", "<<", "<<<", "<&", "<>"); "\035(" and
-# "\035)" are one-token segments marking subshell entry/exit; \034 marks unknown text.
+# assignments: T[i]=token, SS[s]/SE[s]=token range of segment s, SP[s]=1 if only ; or newline
+# separates s from the segment before, SO[s]=the operator before s, if it is && || | or &, QL=1 if a $ or ~
+# is quoted so that the shell leaves it alone (or a number before > or <), QU=1 if a $ is outside quotes, QD=1 if one
+# is in double quotes, HB[i]=body of the heredoc whose delimiter is token i. Operator tokens start with \035 (">", ">>", "&>", ">|", ">&",
+# "<", "<<", "<<<", "<&", "<>"; an input operator or ">&" keeps the fd number written before
+# it, as "3<<"); "\035(" and "\035)" are one-token segments
+# marking subshell entry/exit; \034 marks unknown text.
 AWK_TOK='
 function q(x) { gsub(SQ, SQ "\\" SQ SQ, x); return SQ x SQ }
-function addtok(t) { segn[D]++; segt[D, segn[D]] = t }
+function addtok(t) { segn[D]++; segt[D, segn[D]] = t; segh[D, segn[D]] = 0 }
 function ftok() {
   if (has[D]) {
-    if (hdw[D]) { nhd++; HD[nhd] = tok[D]; HDS[nhd] = hds[D]; hdw[D] = 0 }
     addtok(tok[D])
+    if (hdw[D]) { nhd++; HD[nhd] = tok[D]; HDS[nhd] = hds[D]; hdw[D] = 0; segh[D, segn[D]] = nhd }
   }
   tok[D] = ""; has[D] = 0
 }
 function fseg(   k) {
   if (segn[D] == 0) return
   printf "SS[%d]=%d;SE[%d]=%d\n", ns, nt, ns, nt + segn[D]
-  for (k = 1; k <= segn[D]; k++) { printf "T[%d]=%s\n", nt, q(segt[D, k]); nt++ }
-  ns++; segn[D] = 0
+  for (k = 1; k <= segn[D]; k++) {
+    if (segh[D, k]) HDT[segh[D, k]] = nt
+    printf "T[%d]=%s\n", nt, q(segt[D, k]); nt++
+  }
+  if (!joined) printf "SP[%d]=1\n", ns
+  if (jop != "") printf "SO[%d]=%s\n", ns, q(jop)
+  ns++; segn[D] = 0; joined = 0; jop = ""
 }
-function mark(m) { printf "SS[%d]=%d;SE[%d]=%d\nT[%d]=%s\n", ns, nt, ns, nt + 1, nt, q(OP m); nt++; ns++ }
+function mark(m) { printf "SS[%d]=%d;SE[%d]=%d\nT[%d]=%s\n", ns, nt, ns, nt + 1, nt, q(OP m); nt++; ns++; joined = 1; jop = "" }
 function subst(term) {
   mark("(")
   D++; tok[D] = ""; has[D] = 0; segn[D] = 0; hdw[D] = 0
@@ -299,14 +323,17 @@ function subst(term) {
   mark(")")
   tok[D] = tok[D] UNK; has[D] = 1
 }
-function skiphd(   i, j, line) {
+function skiphd(   i, j, line, body) {
   for (i = hdi + 1; i <= nhd; i++) {
+    body = ""
     while (P <= n) {
       j = P; while (j <= n && C[j] != "\n") j++
       line = substr(s, P, j - P); P = j + 1
       if (HDS[i]) sub(/^\t+/, "", line)
       if (line == HD[i]) break
+      body = body line "\n"
     }
+    if (i in HDT) printf "HB[%d]=%s\n", HDT[i], q(body)
   }
   hdi = nhd
 }
@@ -326,7 +353,7 @@ function dollar(   nx, j, d) {
     tok[D] = tok[D] substr(s, P, j - P); has[D] = 1; P = j; return
   }
   if (nx == SQ) {
-    j = P + 2
+    ql = 1; j = P + 2
     while (j <= n && C[j] != SQ) { if (C[j] == "\\") j++; j++ }
     tok[D] = tok[D] substr(s, P + 2, j - P - 2); has[D] = 1; P = j + 1; return
   }
@@ -340,38 +367,46 @@ function dq(   c, nx, j) {
     if (c == "\"") { P++; return }
     if (c == "\\") {
       nx = C[P + 1]
+      if (nx == "$") ql = 1
       if (nx == "\"" || nx == "\\" || nx == "$" || nx == "`") { tok[D] = tok[D] nx; P += 2; continue }
       if (nx == "\n") { P += 2; continue }
       tok[D] = tok[D] "\\"; P++; continue
     }
     if (c == "$") {
+      qd = 1
       if (C[P + 1] == "(" || C[P + 1] == "{") { dollar(); continue }
       tok[D] = tok[D] "$"; P++; continue
     }
     if (c == "`") { P++; subst("`"); continue }
     j = P + 1
     while (j <= n && C[j] != "\"" && C[j] != "\\" && C[j] != "$" && C[j] != "`") j++
+    if (substr(s, P, j - P) ~ /~/) ql = 1
     tok[D] = tok[D] substr(s, P, j - P); P = j
   }
 }
-function redir(c,   op) {
-  if (has[D] && tok[D] ~ /^[0-9]+$/) { tok[D] = ""; has[D] = 0 } else ftok()
+function redir(c,   op, fd) {
+  fd = ""
+  if (has[D] && tok[D] ~ /^[0-9]+$/) {
+    fd = length(tok[D])   # "2">x is the word 2 and a redirection, not 2>x
+    if (substr(s, P - fd, fd) != tok[D] || (P - fd > 1 && C[P - fd - 1] !~ /[ \t\n;&|()]/)) ql = 1
+    fd = length(tok[D]) > 4 ? 9999 : tok[D] + 0; tok[D] = ""; has[D] = 0
+  } else ftok()
   if (C[P + 1] == "(") { P += 2; subst(")"); return }
   P++
   if (c == ">") {
     op = ">"
-    if (C[P] == ">") { op = ">>"; P++ } else if (C[P] == "|") { op = ">|"; P++ } else if (C[P] == "&") { op = ">&"; P++ }
+    if (C[P] == ">") { op = ">>"; P++ } else if (C[P] == "|") { op = ">|"; P++ } else if (C[P] == "&") { op = fd ">&"; P++ }
     addtok(OP op); return
   }
   if (C[P] == "<") {
     P++
-    if (C[P] == "<") { P++; addtok(OP "<<<"); return }
+    if (C[P] == "<") { P++; addtok(OP fd "<<<"); return }
     hds[D] = 0; if (C[P] == "-") { P++; hds[D] = 1 }
-    addtok(OP "<<"); hdw[D] = 1; return
+    addtok(OP fd "<<"); hdw[D] = 1; return
   }
-  if (C[P] == "&") { P++; addtok(OP "<&"); return }
+  if (C[P] == "&") { P++; addtok(OP fd "<&"); return }
   if (C[P] == ">") { P++; addtok(OP "<>"); return }
-  addtok(OP "<")
+  addtok(OP fd "<")
 }
 function scan(term,   c, nx, j, depth) {
   depth = 0
@@ -381,25 +416,31 @@ function scan(term,   c, nx, j, depth) {
     if (c == "\n") { ftok(); fseg(); P++; if (nhd > hdi) skiphd(); continue }
     if (c == SQ) {
       j = P + 1; while (j <= n && C[j] != SQ) j++
+      if (substr(s, P + 1, j - P - 1) ~ /[$~]/) ql = 1
       tok[D] = tok[D] substr(s, P + 1, j - P - 1); has[D] = 1; P = j + 1; continue
     }
     if (c == "\"") { P++; dq(); continue }
     if (c == "\\") {
       if (C[P + 1] == "\n") { P += 2; continue }
+      if (C[P + 1] == "$" || C[P + 1] == "~") ql = 1
       tok[D] = tok[D] C[P + 1]; has[D] = 1; P += 2; continue
     }
     if (c == "#" && !has[D]) { while (P <= n && C[P] != "\n") P++; continue }
     if (c == ";") { ftok(); fseg(); P++; continue }
     if (c == "&") {
-      if (C[P + 1] == "&") { ftok(); fseg(); P += 2; continue }
+      if (C[P + 1] == "&") { ftok(); fseg(); joined = 1; jop = "&&"; P += 2; continue }
       if (C[P + 1] == ">") {
         ftok(); P += 2
         if (C[P] == ">") { P++; addtok(OP "&>>") } else addtok(OP "&>")
         continue
       }
-      ftok(); fseg(); P++; continue
+      ftok(); fseg(); joined = 1; jop = "&"; P++; continue
     }
-    if (c == "|") { ftok(); fseg(); P++; if (C[P] == "|" || C[P] == "&") P++; continue }
+    if (c == "|") {
+      ftok(); fseg(); joined = 1; P++; jop = C[P] == "|" ? "||" : "|"
+      if (C[P] == "|" || C[P] == "&") P++
+      continue
+    }
     if (c == "(") { ftok(); fseg(); mark("("); depth++; P++; continue }
     if (c == ")") {
       ftok(); fseg(); P++
@@ -411,11 +452,11 @@ function scan(term,   c, nx, j, depth) {
       if (term == "`") { ftok(); fseg(); P++; return }
       P++; subst("`"); continue
     }
-    if (c == "$") { dollar(); continue }
+    if (c == "$") { qu = 1; dollar(); continue }
     if ((c == "{" || c == "}") && !has[D]) {
       nx = C[P + 1]
-      if (P == n || nx == " " || nx == "\t" || nx == "\n" || (c == "}" && (nx == ";" || nx == "&" || nx == "|" || nx == ")"))) {
-        ftok(); fseg(); P++; continue
+      if (P == n || nx == " " || nx == "\t" || nx == "\n" || (c == "}" && (nx == ";" || nx == "&" || nx == "|" || nx == ")" || nx == "<" || nx == ">"))) {
+        ftok(); fseg(); joined = 1; P++; continue
       }
     }
     if (c == ">" || c == "<") { redir(c); continue }
@@ -428,15 +469,15 @@ BEGIN {
   SQ = "\047"; OP = "\035"; UNK = "\034"
   split(" |\t|\n|\"|\\|$|`|(|)|{|}|<|>|&|;|#|" SQ, tmp, "|")
   for (k in tmp) SPC[tmp[k]] = 1
-  SPC["|"] = 1
+  SPC["|"] = 1; SPC["\n"] = 1   # BSD awk split(..., "|") also splits on newline, dropping "\n"
   s = ENVIRON["GP_CMD"]; nt = ENVIRON["GP_TB"] + 0; ns = ENVIRON["GP_SB"] + 0
   n = split(s, C, "")
-  P = 1; D = 0; nhd = 0; hdi = 0
+  P = 1; D = 0; nhd = 0; hdi = 0; joined = 0
   scan("")
-  printf "NT=%d;NS=%d\n", nt, ns
+  printf "NT=%d;NS=%d;QL=%d;QU=%d;QD=%d\n", nt, ns, ql, qu, qd
 }'
 
-NT=0 NS=0
+NT=0 NS=0 QL=0 QU=0 QD=0
 tokenize() {  # appends segments of $1 to T/SS/SE
   local out
   out=$(GP_CMD=$1 GP_TB=$NT GP_SB=$NS awk "$AWK_TOK" 2>/dev/null) || return 1
@@ -445,12 +486,28 @@ tokenize() {  # appends segments of $1 to T/SS/SE
 
 # ---------------------------------------------------------------- git helpers
 RI_DIR=$UNK
+RC_DIR=() RC_CDIR=() RC_TOP=() RC_BRANCH=() RC_DEFS=()   # what repo_info found, by directory
 repo_info() {  # repo_info DIR -> RI_CDIR RI_TOP RI_BRANCH RI_DEFS; 1 if not a repo
-  local d=$1 out
+  local d=$1 i
   [ -n "$GIT_MISSING" ] && return 1
   case $d in *"$UNK"*) return 1 ;; esac
-  if [ "$d" = "$RI_DIR" ]; then [ -n "$RI_CDIR" ]; return; fi
-  RI_DIR=$d RI_CDIR= RI_TOP= RI_BRANCH= RI_DEFS=
+  if [ "$d" != "$RI_DIR" ]; then
+    RI_DIR=$d
+    for i in "${!RC_DIR[@]}"; do
+      [ "${RC_DIR[i]}" = "$d" ] || continue
+      RI_CDIR=${RC_CDIR[i]} RI_TOP=${RC_TOP[i]} RI_BRANCH=${RC_BRANCH[i]} RI_DEFS=${RC_DEFS[i]}
+      [ -n "$RI_CDIR" ]; return
+    done
+    read_repo "$d"
+    i=${#RC_DIR[@]}
+    RC_DIR[i]=$d RC_CDIR[i]=$RI_CDIR RC_TOP[i]=$RI_TOP RC_BRANCH[i]=$RI_BRANCH RC_DEFS[i]=$RI_DEFS
+  fi
+  [ -n "$RI_CDIR" ]
+}
+read_repo() {
+  local d=$1 out
+  RI_CDIR= RI_TOP= RI_BRANCH= RI_DEFS=
+  [ -d "$d" ] || return 1
   out=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir --show-toplevel 2>/dev/null) || return 1
   case $out in *"$NL"*) ;; *) return 1 ;; esac
   RI_CDIR=${out%%"$NL"*} RI_TOP=${out#*"$NL"}
@@ -468,30 +525,148 @@ is_default() {
 }
 
 ALLOW_LOADED= NAL=0
+al_load() {  # reads the allowlist once -> AL (common dirs), AL_P (push flags), AL_TOP (paths), NAL
+  local line out flag
+  [ -n "$ALLOW_LOADED" ] && return
+  ALLOW_LOADED=1
+  [ -r "$REPOS_FILE" ] || return
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    trim "$line"
+    case $TRIM in ''|'#'*) continue ;; esac
+    flag=
+    case $line in *$'\t'*) trim "${line#*$'\t'}"; flag=$TRIM; trim "${line%%$'\t'*}" ;; esac
+    resolve "$TRIM" /
+    out=$(git -C "$RES" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
+    AL[NAL]=$out AL_P[NAL]=0 AL_TOP[NAL]=$RES
+    [ "$flag" = push ] && AL_P[NAL]=1
+    NAL=$((NAL+1))
+  done < "$REPOS_FILE"
+}
+
 is_allowlisted() {  # is_allowlisted COMMONDIR -> AL_PUSHOK=1 if its entry carries the push flag
-  local line i out flag
-  if [ -z "$ALLOW_LOADED" ]; then
-    ALLOW_LOADED=1
-    if [ -r "$REPOS_FILE" ]; then
-      while IFS= read -r line || [ -n "$line" ]; do
-        line=${line%$'\r'}
-        trim "$line"
-        case $TRIM in ''|'#'*) continue ;; esac
-        flag=
-        case $line in *$'\t'*) trim "${line#*$'\t'}"; flag=$TRIM; trim "${line%%$'\t'*}" ;; esac
-        resolve "$TRIM" /
-        out=$(git -C "$RES" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
-        AL[NAL]=$out AL_P[NAL]=0
-        [ "$flag" = push ] && AL_P[NAL]=1
-        NAL=$((NAL+1))
-      done < "$REPOS_FILE"
-    fi
-  fi
+  local i
+  al_load
   AL_PUSHOK=0
   for ((i = 0; i < NAL; i++)); do
     [ "${AL[i]}" = "$1" ] && { AL_PUSHOK=${AL_P[i]}; return 0; }
   done
   return 1
+}
+
+# slug URL|[HOST/]OWNER/REPO -> SLUG=owner/repo, lowercased (GitHub ignores case); 1 if none.
+# The host is dropped: a name that matches on another host is refused too, which errs safe.
+slug() {
+  local u=$1 o r sl=/
+  SLUG=
+  case $u in ''|*"$UNK"*|*'$'*) return 1 ;; esac
+  u=${u%/}; u=${u%.git}; u=${u%/}
+  u=${u//:/$sl}
+  case $u in */*) ;; *) return 1 ;; esac
+  r=${u##*/} o=${u%/*}; o=${o##*/}
+  [ -n "$o" ] && [ -n "$r" ] || return 1
+  SLUG=$(printf '%s/%s' "$o" "$r" | tr '[:upper:]' '[:lower:]')
+}
+
+RSC_DIR=() RSC=()   # what remote_slugs found, by directory
+remote_slugs() {  # remote_slugs DIR -> RS (owner/repo of each remote's URLs, insteadOf applied, one per line)
+  local n u i
+  for i in "${!RSC_DIR[@]}"; do [ "${RSC_DIR[i]}" = "$1" ] && { RS=${RSC[i]}; return; }; done
+  RS=
+  for n in $(git -C "$1" remote 2>/dev/null); do
+    while IFS= read -r u; do
+      slug "$u" && RS=$RS$SLUG$NL
+    done <<EOF
+$(git -C "$1" remote get-url --all "$n" 2>/dev/null; git -C "$1" remote get-url --push --all "$n" 2>/dev/null)
+EOF
+  done
+  i=${#RSC_DIR[@]}; RSC_DIR[i]=$1 RSC[i]=$RS
+}
+
+SL_LOADED= NSL=0
+slug_hit() {  # slug_hit OWNER/REPO -> 0 and HIT_TOP if a remote of an allowlisted checkout is that repo
+  local i s
+  if [ -z "$SL_LOADED" ]; then
+    SL_LOADED=1
+    al_load
+    for ((i = 0; i < NAL; i++)); do
+      remote_slugs "${AL_TOP[i]}"
+      for s in $RS; do SL[NSL]=$s SL_TOP[NSL]=${AL_TOP[i]}; NSL=$((NSL+1)); done
+    done
+  fi
+  for ((i = 0; i < NSL; i++)); do
+    [ "${SL[i]}" = "$1" ] && { HIT_TOP=${SL_TOP[i]}; return 0; }
+  done
+  return 1
+}
+
+unk() {  # unk TEXT -> UT: TEXT with each $name, ${...} and $1 replaced by UNK
+  local b='\$\{[^{}]*\}' v='\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*#?!$-])'
+  UT=$1
+  while [[ $UT =~ $b ]] || [[ $UT =~ $v ]]; do
+    UT=${UT%%"${BASH_REMATCH[0]}"*}$UNK${UT#*"${BASH_REMATCH[0]}"}
+  done
+}
+
+# gh_repos -> GR: the GH_REPO values gh may see, one per line; GC: 1 if it may see none, and so use
+# the repository of the current directory
+gh_repos() {
+  local re='(unset|-u|--unset)[^;&|'$NL']*GH_REPO|GH_REPO=(""|'"''"')?([[:space:];&|)]|$)'
+  GC=0
+  if [ -n "$SEG_GHREPO" ]; then GR=$SEG_GHREPO
+  else
+    GR=$GHREPO_EXP$NL$GHREPO_SURE
+    [ -n "$GHREPO_SURE" ] || GC=1
+  fi
+  [[ $CMD =~ $re ]] && GC=1   # the script clears GH_REPO somewhere
+}
+
+# repo_hit TARGET -> 0 and HIT_TOP, HIT_WHAT if gh, told to act on TARGET, acts on an allowlisted
+# repository; 2 if TARGET is text the parser cannot know. TARGET is a -R value or URL, or empty for
+# gh's default: GH_REPO, else the repository of the current directory (allowlisted itself, or another
+# clone whose remote is an allowlisted one). Every remote of an allowlisted checkout counts, forks
+# included: refusing too much errs safe.
+repo_hit() {
+  local t=$1 s rc=1
+  if [ -n "$t" ]; then
+    case $t in *"$UNK"*|*'$'*) return 2 ;; esac
+    slug "$t" && slug_hit "$SLUG" && { HIT_WHAT=$SLUG; return 0; }
+    return 1
+  fi
+  gh_repos
+  for t in $GR; do
+    repo_hit "$t"
+    case $? in 0) return 0 ;; 2) rc=2 ;; esac
+  done
+  [ $GC = 1 ] && repo_info "$CURDIR" || return $rc
+  is_allowlisted "$RI_CDIR" && { HIT_TOP=$RI_TOP HIT_WHAT=$RI_TOP; return 0; }
+  remote_slugs "$CURDIR"
+  for s in $RS; do slug_hit "$s" && { HIT_WHAT=$s; return 0; }; done
+  return $rc
+}
+
+# api_repo_hit OWNER REPO -> as repo_hit, for gh api's repos/OWNER/REPO, where either may be a
+# placeholder ({owner}, :owner, {repo}, :repo) that gh fills from GH_REPO or the current directory
+api_repo_hit() {
+  local o=$1 r=$2 po=0 pr=0 s c t rc=1 all=
+  case $o in '{owner}'|:owner) po=1 ;; esac
+  case $r in '{repo}'|:repo) pr=1 ;; esac
+  case $po$pr in
+    00) repo_hit "$o/$r"; return ;;
+    11) repo_hit ""; return ;;
+  esac
+  case $o$r in *"$UNK"*|*'$'*) return 2 ;; esac
+  gh_repos
+  for t in $GR; do
+    case $t in *"$UNK"*|*'$'*) rc=2; continue ;; esac
+    slug "$t" && all=$all$SLUG$NL
+  done
+  [ $GC = 1 ] && repo_info "$CURDIR" && { remote_slugs "$CURDIR"; all=$all$RS; }
+  for c in $all; do
+    if [ $po = 1 ]; then s=${c%%/*}/$r; else s=$o/${c#*/}; fi
+    slug "$s" && slug_hit "$SLUG" && { HIT_WHAT=$SLUG; return 0; }
+  done
+  return $rc
 }
 
 is_cloud() {
@@ -722,11 +897,218 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
   done
   is_allowlisted "$RI_CDIR" || return
   [ $all = 1 ] && deny 1 "git push --all/--mirror in allowlisted repo $RI_TOP would include its default branch ($RI_DEFS)"
-  [ -n "$hit" ] && deny 1 "git push targets '$hit', the default branch of allowlisted repo $RI_TOP; push a feature branch instead"
+  case $hit in
+    *'*'*) deny 1 "git push with wildcard refspec '$hit' in allowlisted repo $RI_TOP: wildcards are not checked against its default branch ($RI_DEFS); name the branches to push instead" ;;
+    ?*) deny 1 "git push targets '$hit', the default branch of allowlisted repo $RI_TOP; push a feature branch instead" ;;
+  esac
   [ "$AL_PUSHOK" = 1 ] && return
   if is_cloud && [ $all = 0 ] && [ -z "$hit" ]; then return; fi
   deny 2 "git push from allowlisted (public) repo $RI_TOP needs the user's consent: a push flag on its line in $REPOS_FILE, which only the user adds (cloud sessions may push non-default branches without it)"
 }
+
+# ---- variables: known are those set to literal text
+NAMEQ='^[A-Za-z_][A-Za-z0-9_]*='
+var() {  # var NAME -> VAL; 1 if its value is not known
+  case $VARS in
+    *"$NL$1="*) VAL=${VARS#*"$NL$1="}; VAL=${VAL%%"$NL"*} ;;
+    *) VAL=; [ "$1" = HOME ] && VAL=$HOME ;;
+  esac
+  [ -n "$VAL" ]
+}
+expand() {  # expand TEXT -> EXP: $NAME and ${NAME} replaced where the value is known
+  local s=$1 n k
+  EXP=
+  while case $s in *'$'*) ;; *) false ;; esac; do
+    n=${s%%'$'*}; EXP=$EXP$n; k=$((${#n} + 1)); s=${s:k}   # by length: ${s#*'$'} is slow on long text
+    case $s in
+      '{'*'}'*) n=${s:1}; n=${n%%'}'*}; k=$((${#n} + 2)) ;;
+      *) n=${s%%[!A-Za-z0-9_]*}; k=${#n} ;;
+    esac
+    case $n in ''|[0-9]*|*[!A-Za-z0-9_]*) EXP=$EXP'$'; continue ;; esac
+    if var "$n"; then EXP=$EXP$VAL s=${s:k}; else EXP=$EXP'$'; fi
+  done
+  EXP=$EXP$s
+}
+literal() {  # literal TEXT -> EXP: the value that an assignment of TEXT gives; 1, and empty, if not known
+  expand "$1"
+  case $EXP in '~'|'~/'*) var HOME && EXP=$VAL${EXP:1} ;; esac
+  case $EXP in *'$'*|*"$UNK"*|*"$NL"*) EXP= ;; esac
+  [ ${#EXP} -le 4096 ] || EXP=
+  [ -n "$EXP" ]
+}
+
+# ---- discarding files that are committed as they stand
+# committed TOP MODE OID PATH -> 0 if a commit on a local branch has this blob with this mode at PATH.
+# The latest commit that added or removed the blob there decides. Git gets 10 seconds.
+committed() {
+  local top=$1 want=$2\ $3 path=$4 out m1 m2 o1 o2 rest
+  command -v perl >/dev/null 2>&1 || return 1
+  out=$(GIT_NO_LAZY_FETCH=1 perl -e 'alarm shift; exec @ARGV or exit 127' 10 git -C "$top" --literal-pathspecs \
+    -c core.quotePath=false -c log.showRoot=true -c log.showSignature=false -c log.follow=false \
+    log --branches -1 --full-history -m --no-ext-diff --no-renames --no-color --raw --no-abbrev --format= \
+    --find-object="$3" -- "$path" 2>/dev/null) || return 1
+  while IFS=' ' read -r m1 m2 o1 o2 rest; do
+    [ "${rest#*$'\t'}" = "$path" ] || continue
+    [ "$m1 $o1" = ":$want" ] || [ "$m2 $o2" = "$want" ] && return 0
+  done <<EOF
+$out
+EOF
+  return 1
+}
+
+# files_committed checkout|restore DIR ARGS... -> 0 if git SUB ARGS, run in DIR, only discards named files,
+# each committed as it stands: the bytes and mode in the working tree, and those in the index if staged, are
+# in a commit on a local branch at the same path. A folder, a pattern, a symlink, a deleted file or an
+# option not listed here: 1. LOST: the file that is in the way, if it is one.
+files_committed() {
+  local sub=$1 d=$2 t dd=0 n=0 f out idx full wt fm oid top t0=$SECONDS
+  local -a nf
+  shift 2
+  for t; do
+    if [ $dd = 0 ]; then
+      case $sub:$t in
+        *:--) dd=1; continue ;;
+        *:-q|*:--quiet|restore:-S|restore:-W|restore:-SW|restore:-WS|restore:--staged|restore:--worktree) continue ;;
+        *:-*|checkout:*) return 1 ;;   # without --, git checkout may take the word for a branch
+      esac
+    fi
+    case $t in ''|:*|'~'*|*'*'*|*'?'*|*'['*|*\\*|*"$NL"*) return 1 ;; esac
+    nf[n]=$t; n=$((n+1))
+  done
+  [ $n -gt 0 ] || return 1
+  top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ] || return 1
+  fm=$(git -C "$d" config --type=bool core.fileMode 2>/dev/null)
+  for t in "${nf[@]}"; do
+    LOST=$t
+    [ $((SECONDS - t0)) -lt 20 ] || return 1
+    case $t in /*) f=$t ;; *) f=$d/$t ;; esac
+    # the one index entry that git finds for this path must be this file: "MODE OID 0<TAB>PATH"
+    out=$(git -C "$d" --literal-pathspecs -c core.quotePath=false ls-files -s --full-name -- "$t" 2>/dev/null) || return 1
+    case $out in *"$NL"*) return 1 ;; '100'*' 0'$'\t'*) ;; *) return 1 ;; esac
+    full=${out#*$'\t'} idx=${out%%' 0'$'\t'*}
+    [ "$f" -ef "$top/$full" ] && [ -f "$top/$full" ] || return 1
+    f=$full   # git replaces a symlink on the way to the file by a folder
+    while [ ! -L "$top/$f" ]; do case $f in */*) f=${f%/*} ;; *) f=; break ;; esac; done
+    [ -z "$f" ] || return 1
+    f=$top/$full
+    oid=$(git -C "$d" hash-object --stdin < "$f" 2>/dev/null) || return 1   # the bytes as they are, no filters
+    wt=${idx%% *}
+    [ "$fm" = false ] || { if [ -x "$f" ]; then wt=100755; else wt=100644; fi; }
+    wt="$wt $oid"
+    out=$(git -C "$top" --literal-pathspecs -c core.quotePath=false ls-tree HEAD -- "$full" 2>/dev/null) || return 1
+    if [ "$out" != "${idx/ / blob }"$'\t'"$full" ]; then   # staged
+      committed "$top" "${idx%% *}" "${idx#* }" "$full" || return 1
+    fi
+    [ "$wt" = "$idx" ] || committed "$top" "${wt%% *}" "$oid" "$full" || return 1
+  done
+  LOST=
+}
+
+goes_to() {  # goes_to PATH DIR -> RES, if it is a folder and what PATH is also when symlinks are followed before ..
+  local p=$1
+  resolve "$p" "$2"
+  [ -d "$RES" ] && [ -x "$RES" ] || return 1
+  case $p in *..*) case $p in /*) ;; '~'*) return 1 ;; *) p=$2/$p ;; esac; [ "$p" -ef "$RES" ] ;; esac
+}
+
+# safe_discard -> 0 if every file that the tool call discards by name is committed as it stands, and the
+# call is simple enough to be sure that git will find what is checked here. It is a list of what is named
+# below, each certain to run where it seems to; whatever is not named is refused.
+# It judges the whole call, once, whichever of its commands asks. LOST: see files_committed.
+SAFE= LOST=
+safe_discard() {
+  [ -n "$SAFE" ] || { SAFE=0; simple_discard && SAFE=1; }
+  [ "$SAFE" = 1 ]
+}
+simple_discard() {
+  local c=$CMD i k s=0 e=$NS0 t ql=$QL0 qu=$QU0 dir=$BASE gd nw red op prev=set changed= VARS=$NL
+  local -a w
+  # Codex: the call is bash -lc '...'. A $ that the shell before it expands is not in the script that bash gets
+  if [ "$NS0" = 1 ] && [ "$NT0" = 3 ] && [ "$QU0$QD0" = 00 ]; then
+    case ${T[0]##*/}:${T[1]} in
+      bash:-c|bash:-lc|sh:-c|sh:-lc|zsh:-c|zsh:-lc) c=${T[2]} s=$NS; tokenize "$c" || return 1; e=$NS ql=$QL qu=$QU ;;
+    esac
+  fi
+  [ "$ql" = 0 ] || return 1
+  [ ${#c} -le 8192 ] || return 1
+  # no subshell, substitution, group, function or input redirection; braces only as ${NAME}
+  while [[ $c =~ \$\{[A-Za-z_][A-Za-z0-9_]*\} ]]; do c=${c/"${BASH_REMATCH[0]}"/}; done
+  case $c in *[\(\)\{\}\<\`]*) return 1 ;; esac
+  # no NAME= with a quote in it: that is a command, not an assignment
+  [[ $c =~ [\"\'\\][A-Za-z0-9_]*= ]] && return 1
+  for ((i = s; i < e; i++)); do
+    op=${SO[i]}
+    case $op in '||'|'&') return 1 ;; esac
+    w=() nw=0 red=
+    for ((k = SS[i]; k < SE[i]; k++)); do
+      t=${T[k]}
+      case $t in
+        "$OPC"*)
+          k=$((k+1)) red=1
+          case ${t#"$OPC"}:${T[k]} in '>:/dev/null'|'>>:/dev/null'|'&>:/dev/null'|'>&:'[12]|[12]'>&:'[12]) continue ;; esac
+          return 1 ;;
+      esac
+      w[nw]=$t; nw=$((nw+1))
+    done
+    [ $nw -gt 0 ] || return 1
+    if [[ ${w[0]} =~ $NAMEQ ]] || [ "${w[0]}" = cd ]; then
+      # certain to run, in this shell, and to succeed: after ; or after && and only such commands
+      [ -z "$red" ] && [ "${SO[i+1]}" != '|' ] || return 1
+      case $op:$prev in :*|'&&:set') prev=set ;; *) return 1 ;; esac
+    fi
+    if [[ ${w[0]} =~ $NAMEQ ]]; then
+      for t in "${w[@]}"; do
+        [[ $t =~ $NAMEQ ]] && literal "${t#*=}" || return 1
+        case ${t%%=*} in   # what git or the shell itself uses, or the shell does not keep as set
+          HOME|PATH|IFS|CDPATH|PWD|OLDPWD|ENV|BASH*|GIT_*|LD_*|DYLD_*|XDG_*|_) return 1 ;;
+          GROUPS|SECONDS|*RANDOM|LINENO|EPOCH*|FUNCNAME|DIRSTACK|*UID|*GID|PPID|USERNAME|HIST*|COMP_*|OPT*|REPLY|SHLVL) return 1 ;;
+          path|cdpath|fpath|argv|status|pipestatus|options|commands|aliases|functions) return 1 ;;   # zsh
+        esac
+        VARS=$NL${t%%=*}=$EXP$VARS
+        # outside quotes, the shell splits the value and takes it for a pattern
+        case $qu:$EXP in 1:*[!A-Za-z0-9_./+,:@%=-]*) return 1 ;; esac
+      done
+      continue
+    fi
+    case $qu:$HOME in 1:*[!A-Za-z0-9_./+,:@%=-]*) return 1 ;; esac
+    for ((k = 0; k < nw; k++)); do
+      expand "${w[k]}"; w[k]=$EXP
+      case $EXP in *'$'*|*"$UNK"*) return 1 ;; esac
+    done
+    case ${w[0]} in
+      cd)
+        [ $nw = 2 ] || return 1
+        case ${w[1]} in ''|-*) return 1 ;; /*|'~'|'~/'*) ;; *) [ -z "$CDPATH" ] || return 1 ;; esac
+        goes_to "${w[1]}" "$dir" || return 1
+        dir=$RES; continue ;;
+      true|echo|test|'['|cat|ls|pwd|cmp|diff|grep|head|tail|wc) ;;
+      rm) changed=1 ;;
+      git)
+        gd=$dir k=1
+        while :; do
+          case ${w[k]} in
+            -C) [ -n "${w[k+1]}" ] && goes_to "${w[k+1]}" "$gd" || return 1; gd=$RES k=$((k+2)) ;;
+            --no-pager) k=$((k+1)) ;;
+            *) break ;;
+          esac
+        done
+        case ${w[k]} in
+          diff|status|log|show|rev-parse|merge-base|ls-files)
+            for t in "${w[@]:k+1}"; do case $t in --ou*) return 1 ;; esac; done ;;   # --output=FILE
+          checkout|restore)
+            [ -z "$changed" ] && files_committed "${w[k]}" "$gd" "${w[@]:k+1}" || return 1 ;;
+          merge)
+            [ "${w[k+1]}" = --ff-only ] || return 1
+            for t in "${w[@]:k+2}"; do case $t in -q|[!-]*) ;; *) return 1 ;; esac; done
+            changed=1 ;;
+          *) return 1 ;;
+        esac ;;
+      *) return 1 ;;
+    esac
+    prev=other
+  done
+}
+ONCE="Discarding files by name (git -C /full/path checkout -- <file>..., or git restore <file>...) is allowed, as a command of its own, once each file as it stands is committed on a local branch"
 
 r5_local() {  # r5_local SUB DIR ARGS... -> rules 5 and 6 on non-push git subcommands
   local sub=$1 d=$2 t f=0 dd=0 st=0 wt=0 rev=0
@@ -808,7 +1190,9 @@ r5_local() {  # r5_local SUB DIR ARGS... -> rules 5 and 6 on non-push git subcom
           *) if [ $rev = 0 ] && is_rev "$d" "$t"; then rev=1; else f=1; break; fi ;;
         esac
       done
-      [ $f = 1 ] && deny 5 "git checkout of paths or with -f would discard uncommitted changes in $d; use git switch for branches, commit or stash first, or ask the user" ;;
+      [ $f = 1 ] || return
+      safe_discard && return
+      deny 5 "git checkout of paths or with -f would discard uncommitted changes in $d${LOST:+ ($LOST is not committed as it stands)}; use git switch for branches, commit or stash first, or ask the user. $ONCE" ;;
     restore)
       dirty "$d" || return
       for t; do
@@ -818,14 +1202,14 @@ r5_local() {  # r5_local SUB DIR ARGS... -> rules 5 and 6 on non-push git subcom
         esac
       done
       [ $st = 1 ] && [ $wt = 0 ] && return
-      deny 5 "git restore of the working tree would discard uncommitted changes in $d; commit or stash first, or ask the user" ;;
+      safe_discard && return
+      deny 5 "git restore of the working tree would discard uncommitted changes in $d${LOST:+ ($LOST is not committed as it stands)}; commit or stash first, or ask the user. $ONCE" ;;
   esac
 }
 
 do_gh() {  # do_gh ARGS... -> rules 1 and 6 on gh subcommands
   GITCMDS=$((GITCMDS + 1))
-  local t ext=0
-  for t; do case $t in -R|--repo|-R?*|--repo=*) ext=1 ;; esac; done
+  local t
   nonopt "-R --repo" "$@"
   case ${NO[0]}:${NO[1]} in
     repo:delete|repo:rename) deny 6 "gh repo ${NO[1]} cannot be cleanly undone (links and clones break); ask the user" ;;
@@ -836,15 +1220,212 @@ do_gh() {  # do_gh ARGS... -> rules 1 and 6 on gh subcommands
     release:create|release:edit|release:delete|release:upload|release:delete-asset)
       deny 6 "gh release ${NO[1]} publishes or changes a release that others may already have fetched; ask the user" ;;
     workflow:run) deny 6 "gh workflow run triggers CI jobs that may deploy or publish; ask the user" ;;
-    pr:merge)
-      [ $ext = 0 ] && repo_info "$CURDIR" && is_allowlisted "$RI_CDIR" &&
-        deny 1 "gh pr merge in allowlisted (public) repo $RI_TOP merges into a shared branch; ask the user" ;;
+    pr:merge) gh_merge "$@" ;;
+    api:*) gh_api "${@:2}" ;;
   esac
 }
 
+# merge_unknown WHAT -> rule 1 when gh merges into a repository the hook cannot name, while any is allowlisted
+merge_unknown() {
+  al_load
+  [ $NAL -gt 0 ] && deny 1 "$1 merges a pull request or branch, and the hook cannot tell into which repository, so it is refused while any repository is allowlisted; name the repository literally (gh pr merge -R owner/repo) or ask the user"
+}
+
+# gh_merge ARGS... -> rule 1 on gh pr merge (--auto included) into an allowlisted repository,
+# whichever way gh is pointed at it: -R/--repo (also bundled, -sR x), a pull request URL, GH_REPO
+# or the current directory. --disable-auto only cancels a merge.
+gh_merge() {
+  local t nx= tg= emp= cl k ch rc
+  # a pull request URL, of which the host, owner/repo or number may be unknown: group 2 is owner/repo
+  local u="^([Hh][Tt][Tt][Pp][Ss]?://[^/]+|[^/]*$UNK[^/]*)/([^/]+/[^/]+|[^/]*$UNK[^/]*)/pull/[0-9$UNK]" v="^([Hh][Tt][Tt][Pp][Ss]?://)?$UNK/pull/[0-9$UNK]"
+  for t; do
+    case $nx in
+      R) tg=$tg$t$NL; [ -n "$t" ] || emp=1; nx=; continue ;;
+      x) nx=; continue ;;
+    esac
+    case $t in
+      --disable-auto) return ;;
+      --repo=*) tg=$tg${t#--repo=}$NL; [ -n "${t#--repo=}" ] || emp=1 ;;
+      --repo) nx=R ;;
+      --body|--subject|--author-email|--match-head-commit|--body-file) nx=x ;;
+      --*) ;;
+      -?*)
+        cl=${t#-}; k=0
+        while [ $k -lt ${#cl} ]; do
+          ch=${cl:k:1}
+          case $ch in
+            R) t=${cl:k+1}; case $t in =) emp=1 ;; '') nx=R ;; *) tg=$tg${t#=}$NL ;; esac; break ;;
+            A|b|F|t) [ $((k+1)) -eq ${#cl} ] && nx=x; break ;;
+          esac
+          k=$((k+1))
+        done ;;
+      *)
+        unk "$t"
+        if [[ $UT =~ $u ]]; then tg=$tg${BASH_REMATCH[2]}$NL
+        elif [[ $UT =~ $v ]]; then tg=$tg$UNK$NL
+        fi ;;
+    esac
+  done
+  # an empty -R means gh's default, like none
+  rc=1
+  case $tg in *[!$NL]*) ;; *) emp=1 ;; esac
+  [ -n "$emp" ] && { repo_hit ""; rc=$?; }
+  if [ $rc = 1 ]; then
+    local IFS=$NL
+    for t in $tg; do repo_hit "$t"; rc=$?; [ $rc = 1 ] || break; done
+  fi
+  case $rc in
+    0) deny 1 "gh pr merge into $HIT_WHAT, which is allowlisted (public) repo $HIT_TOP, merges into a shared branch; ask the user" ;;
+    2) merge_unknown "gh pr merge" ;;
+  esac
+}
+
+# gh_api ARGS... (after `api`) -> rule 1 on API calls that merge a pull request or a branch:
+# REST PUT repos/O/R/pulls/N/merge or POST repos/O/R/merges into an allowlisted repository (any
+# host, any case); repositories/ID/... and GraphQL mergePullRequest, enablePullRequestAutoMerge,
+# enqueuePullRequest or mergeBranch do not say which repository, so those are refused while any
+# repository is allowlisted. The GraphQL check reads the arguments, @files that exist, and the
+# whole command (a query in a variable or heredoc); a query only on stdin from elsewhere is missed.
+gh_api() {
+  local t m= f=0 ep= txt= nx= o r rc
+  local re='^repos/([^/]+)/([^/]+)/(pulls/[^/]+/merge|merges)$' rid='^repositories/[^/]+/(pulls/[^/]+/merge|merges)$'
+  # unknown parts may hold several path components: repos/$REPO/pulls/1/merge, $PR_URL/merge
+  local ru="^(repos/.*)?$UNK((.*/)?(pulls/[^/]+/merge|merges)|(.*/$UNK)?/merge)\$"
+  for t; do
+    if [ -n "$nx" ]; then
+      case $nx in
+        m) m=$t ;;
+        f|F|i) f=1; gh_api_text "$nx" "$t" ;;
+      esac
+      nx=; continue
+    fi
+    case $t in
+      -X|--method) nx=m ;;
+      --method=*) m=${t#--method=} ;;
+      -f|--raw-field) nx=f ;;
+      -F|--field) nx=F ;;
+      --input) nx=i ;;
+      -[!-]?*) gh_api_short "${t#-}" ;;
+      --raw-field=*) f=1; gh_api_text f "${t#*=}" ;;
+      --field=*) f=1; gh_api_text F "${t#*=}" ;;
+      --input=*) f=1; gh_api_text i "${t#*=}" ;;
+      -H|--header|-q|--jq|-t|--template|--hostname|--cache|-p|--preview) nx=x ;;
+      -*) ;;
+      *) [ -z "$ep" ] && ep=$t ;;
+    esac
+  done
+  unk "$ep"
+  ep=$(printf '%s' "$UT" | tr '[:upper:]' '[:lower:]')
+  [[ $ep =~ ^[a-z][a-z0-9+.-]*://[^/]*(.*)$ ]] && ep=${BASH_REMATCH[1]}
+  while [ "${ep#/}" != "$ep" ]; do ep=${ep#/}; done
+  ep=${ep#api/v3/}; ep=${ep#api/}
+  ep=${ep%%[?#]*}
+  while [ "${ep%/}" != "$ep" ]; do ep=${ep%/}; done
+  case $ep in "$UNK"/repos/*|"$UNK"/repositories/*|"$UNK"/graphql) ep=${ep#*/} ;; esac   # $GITHUB_API_URL/repos/…
+  if [ "$ep" = graphql ]; then
+    case $txt$NL$CMD in
+      *mergePullRequest*|*enablePullRequestAutoMerge*|*enqueuePullRequest*|*mergeBranch*)
+        merge_unknown "gh api graphql" ;;
+    esac
+    return
+  fi
+  m=$(printf '%s' "$m" | tr '[:lower:]' '[:upper:]')
+  [ -n "$m" ] || { [ $f = 1 ] && m=POST || m=GET; }
+  case $m in GET|HEAD) return ;; esac
+  case $ep in
+    '') ;;
+    *[!/$UNK]*) ;;
+    *) merge_unknown "gh api $m with an endpoint the hook cannot read"; return ;;
+  esac
+  [[ $ep =~ $rid ]] && { merge_unknown "gh api $m repositories/ID/${BASH_REMATCH[1]}"; return; }
+  if ! [[ $ep =~ $re ]]; then
+    [[ $ep =~ $ru ]] && merge_unknown "gh api $m on a merge endpoint"
+    return
+  fi
+  o=${BASH_REMATCH[1]} r=${BASH_REMATCH[2]} t=${BASH_REMATCH[3]}
+  api_repo_hit "$o" "$r"; rc=$?
+  case $rc in
+    0) deny 1 "gh api $m $t merges into $HIT_WHAT, which is allowlisted (public) repo $HIT_TOP; ask the user" ;;
+    2) merge_unknown "gh api $m $t" ;;
+  esac
+}
+
+gh_api_short() {  # gh_api_short CLUSTER (without -) -> as gh_api's loop: -i is the only boolean short flag
+  local cl=$1 k=0 ch v
+  while [ $k -lt ${#cl} ]; do
+    ch=${cl:k:1} v=${cl:k+1}
+    case $ch in
+      X) if [ -n "$v" ]; then m=$v; else nx=m; fi; return ;;
+      f|F) if [ -n "$v" ]; then f=1; gh_api_text "$ch" "$v"; else nx=$ch; fi; return ;;
+      H|q|t|p) [ -n "$v" ] || nx=x; return ;;
+    esac
+    k=$((k+1))
+  done
+}
+
+gh_api_text() {  # gh_api_text f|F|i VALUE -> appends VALUE to txt, or the file it names (F key=@file, i file)
+  local p=
+  case $1 in
+    i) p=$2 ;;
+    F) case $2 in *=@*) p=${2#*=@} ;; esac ;;
+  esac
+  txt=$txt$2$NL
+  [ -n "$p" ] && [ "$p" != - ] || return 0
+  resolve "$p" "$CURDIR"
+  case $RES in *"$UNK"*) return 0 ;; esac
+  [ -f "$RES" ] && [ -r "$RES" ] && txt=$txt$(head -c 65536 "$RES" 2>/dev/null)$NL
+  return 0
+}
+
 # ---------------------------------------------------------------- segment processing
+# Every command is checked in LIN, the directory it runs in if each cd before it ran, and in each of
+# DIRS, the directories (one per line) it may also run in when a cd in a block may not have
+# (if a; then cd x; fi). Block tracking changes only DIRS, so a script it misreads, or DIRS being
+# empty, never leaves less than LIN checked. CURDIR: the directory being checked.
+LIN=$BASE
+DIRS=$BASE
 CURDIR=$BASE
 DSN=0
+# GH_REPO: SEG_GHREPO is this segment's own; GHREPO_SURE the one inherited from outside the script;
+# GHREPO_EXP each one set in the script, one per line. Those may be in a branch that did not run or in
+# a subshell, so they are checked in addition to GHREPO_SURE (or the current directory), not instead.
+SEG_GHREPO= GHREPO_EXP= GHREPO_SURE=$GH_REPO
+SKIPB=
+NINH=0   # scripts read so far from text that an outer command put on an fd
+
+dedupe() {  # dedupe SET... -> UNI: the distinct lines of the sets; NU: how many
+  local d IFS=$NL
+  UNI= NU=0
+  for d in $*; do
+    case $NL$UNI$NL in *"$NL$d$NL"*) continue ;; esac
+    UNI=$UNI${UNI:+$NL}$d; NU=$((NU+1))
+  done
+}
+
+union() {  # union SET... -> UNI, like dedupe, but kept small, since conditional cds multiply:
+  # past 16, directories that do not exist are dropped, and at most 64 are kept
+  local d k=0 all IFS=$NL
+  dedupe "$@"
+  [ $NU -gt 16 ] || return
+  all=$UNI UNI=
+  for d in $all; do
+    [ -d "$d" ] && [ $k -lt 64 ] || continue
+    UNI=$UNI${UNI:+$NL}$d; k=$((k+1))
+  done
+}
+
+fdnum() {  # fdnum WORD -> FDN; 1 if WORD is not a plausible fd number
+  case $1 in ''|*[!0-9]*|?????*) return 1 ;; esac
+  FDN=$((10#$1))
+}
+
+fdpath() {  # fdpath PATH -> FDN, the fd that /dev/stdin, /dev/fd/N or /proc/self/fd/N names; else 1
+  case $1 in
+    /dev/stdin) FDN=0 ;;
+    /dev/fd/*|/proc/self/fd/*) fdnum "${1##*/}" ;;
+    *) return 1 ;;
+  esac
+}
 
 nonopt() {  # nonopt "VALUE_OPTS" ARGS... -> NO (non-option args)
   local vo=" $1 " t skip=0 dd=0
@@ -900,11 +1481,25 @@ inplace_paths() {  # inplace_paths sed|perl ARGS... -> rule 4 on the edited file
 }
 
 recurse() {  # recurse STRING LEVEL: run the parser on a nested shell string
-  local s0=$NS sd=$CURDIR
+  local s0=$NS sds=$DIRS sl=$LIN sv=$VARS sg=$SEG_GHREPO ge=$GHREPO_EXP gs=$GHREPO_SURE
   [ "$2" -ge 4 ] && return
   tokenize "$1" || return
+  [ "$cmd" = eval ] || VARS=$NL   # another shell has its own variables
+  [ -n "$sg" ] && GHREPO_EXP= GHREPO_SURE=$sg   # GH_REPO=x bash -c '…': for the nested script only
   process_segs "$s0" "$NS" $(($2 + 1))
-  CURDIR=$sd
+  SEG_GHREPO=$sg
+  [ -n "$sg" ] && GHREPO_EXP=$ge GHREPO_SURE=$gs
+  DIRS=$sds LIN=$sl
+  [ "$cmd" = eval ] || VARS=$sv
+}
+
+run_fd() {  # run_fd FD LEVEL: a shell runs what FD holds, if a heredoc or here-string shows it
+  local body inh=1
+  [ -n "${IN[$1]}" ] || return
+  for body in "${own[@]}"; do [ "$body" = "${IN[$1]}" ] && inh=0; done
+  if [ $inh = 1 ]; then NINH=$((NINH+1)); [ $NINH -gt 200 ] && return; fi   # heredocs that run each other multiply
+  SKIPB=${IN[$1]}   # the script is being read from there, so its own commands do not get it again
+  recurse "$SKIPB" "$2"
 }
 
 do_git() {  # do_git LEVEL ARGS-after-git...
@@ -933,20 +1528,185 @@ do_git() {  # do_git LEVEL ARGS-after-git...
   esac
 }
 
+# The functions below are parts of process_segs and use its local variables.
+
+# A block (if, while, until, for, select, case) may or may not run each of its parts, so:
+#   BK[n]    its kind: if, case or loop
+#   BBEG[n]  directories at its start
+#   BST[n]   directories at its start or after its condition, where the next branch begins
+#   BOUT[n]  directories at the end of the branches seen so far
+#   BELSE[n] set once there is an else: then one of the branches did run
+# DIRS is empty between an `exit` that ends a branch and the else, elif or fi after it.
+# A keyword that does not fit the innermost block is a word (a case pattern, an array element).
+block_open() {  # block_open KEYWORD
+  DIRS=${DIRS:-$LIN}
+  bln=$((bln+1)); BBEG[bln]=$DIRS BST[bln]=$DIRS BOUT[bln]= BELSE[bln]=
+  case $1 in if|case) BK[bln]=$1 ;; *) BK[bln]=loop ;; esac
+}
+block_then() {  # block_then KIND: at then or do
+  local y=$CDYES n=$CDNO
+  CDYES= CDNO=
+  [ "${BK[bln]}" = "$1" ] || return
+  if [ -n "$y" ]; then DIRS=$y BST[bln]=$n
+  else union "${BST[bln]}" "$DIRS"; BST[bln]=$UNI   # the condition may cd
+  fi
+}
+block_else() {  # block_else else|elif
+  [ "${BK[bln]}" = if ] || return
+  union "${BOUT[bln]}" "$DIRS"; BOUT[bln]=$UNI DIRS=${BST[bln]}
+  [ "$1" = else ] && BELSE[bln]=1
+}
+block_close() {  # block_close KIND
+  local n=$bln
+  # a pattern such as `if)` may have opened a block that nothing closes
+  [ "$1" = case ] && while [ $n -gt 0 ] && [ "${BK[n]}" != case ]; do n=$((n-1)); done
+  [ $n -gt 0 ] && [ "${BK[n]}" = "$1" ] || return
+  bln=$n
+  if [ -n "${BELSE[bln]}" ]; then union "${BOUT[bln]}" "$DIRS"; else union "$DIRS" "${BOUT[bln]}" "${BST[bln]}"; fi
+  DIRS=$UNI; dedupe "$rd" "${BBEG[bln]}"; rd=$UNI
+  bln=$((bln-1))
+}
+
+next_is() {  # next_is WORD...: only ; or newline, then one of these words, follows the segment
+  local x
+  [ $si -lt $se ] && [ -n "${SP[si]}" ] || return 1
+  for x; do [ "${T[SS[si]]}" = "$x" ] && return 0; done
+  return 1
+}
+
+group_stdin() {  # a group or block may run a shell on a heredoc or here-string given to it
+  local body
+  for body in "${own[@]}"; do
+    [ -n "$body" ] || continue
+    SKIPB=$body; recurse "$body" "$lvl"
+  done
+}
+
+change_dir() {
+  local new=
+  t=
+  for nx in "${args[@]}"; do case $nx in -P|-L|-e|-@) ;; *) t=$nx; break ;; esac; done
+  case $t in
+    ''|'~') [ "$cmd" = cd ] && DIRS=${HOME:-/} LIN=${HOME:-/} ;;
+    -) [ -n "$VPASS" ] && DIRS=$UNK LIN=$UNK ;;
+    *)
+      d=${DIRS:-$LIN}
+      while [ -n "$d" ]; do
+        resolve "$t" "${d%%"$NL"*}"; new=$new${new:+$NL}$RES
+        case $d in *"$NL"*) d=${d#*"$NL"} ;; *) d= ;; esac
+      done
+      union "$new"; DIRS=$UNI
+      resolve "$t" "$LIN"; LIN=$RES ;;
+  esac
+}
+
+run_shell() {  # check what the shell $cmd with $args runs
+  local hasc hass
+  case $cmd in
+    bash|sh|zsh|dash|ksh|mksh|ash|yash|posh)
+      j=0 hasc=0 hass=0
+      while [ $j -lt ${#args[@]} ]; do
+        t=${args[j]}
+        case $t in
+          --rcfile|--init-file) j=$((j+2)) ;;
+          --*|-|+) j=$((j+1)) ;;
+          [-+]?*)
+            j=$((j+1))
+            case $cmd:$t in
+              zsh:*o?*|*ksh:*o?*) t=${t%%o*} ;;            # -oNAME: the name is attached
+              bash:*|sh:*) nx=${t//[!oO]/}; j=$((j+${#nx})) ;;   # each o or O takes an argument
+              *) nx=${t//[!o]/}; j=$((j+${#nx})) ;;
+            esac
+            case $t in *c*) hasc=1 ;; esac
+            case $t in *s*) hass=1 ;; esac ;;
+          *) break ;;
+        esac
+      done
+      if [ $hasc = 1 ]; then
+        [ $j -lt ${#args[@]} ] && recurse "${args[j]}" "$lvl"
+      elif [ $hass = 1 ] || [ $j -ge ${#args[@]} ]; then run_fd 0 "$lvl"
+      elif fdpath "${args[j]}"; then run_fd "$FDN" "$lvl"
+      fi ;;
+    source|.)
+      t=${args[0]}; [ "$t" = -- ] && t=${args[1]}
+      fdpath "$t" && run_fd "$FDN" "$lvl" ;;
+    eval) recurse "${args[*]}" "$lvl" ;;
+  esac
+}
+
+run_cmd() {  # check the command $cmd with $args, run in CURDIR
+  case $cmd in
+    git) do_git "$lvl" "${args[@]}" ;;
+    gh) do_gh "${args[@]}" ;;
+    tee|mv|rm|rmdir|ln) nonopt "" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
+    touch) nonopt "-t -d -r -A" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
+    truncate) nonopt "-s -r" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
+    mkdir) nonopt "-m" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
+    install) nonopt "-m -o -g -B -f -T" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
+    rsync) nonopt "-e --rsh --exclude --include --filter -f --exclude-from --include-from --files-from" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
+    cp)
+      nonopt "" "${args[@]}"
+      [ ${#NO[@]} -ge 2 ] && check_paths "$cmd" "$CURDIR" "${NO[${#NO[@]}-1]}" ;;
+    sed|perl) inplace_paths "$cmd" "${args[@]}" ;;
+    dd) for t in "${args[@]}"; do case $t in of=*) check_paths "dd" "$CURDIR" "${t#of=}" ;; esac; done ;;
+  esac
+}
+
+expand_words() {  # expand $w, but not the assignments it begins with: assign does, as each may use the one before
+  local j t pre=1
+  for ((j = 0; j < nw; j++)); do
+    if [ -n "$pre" ]; then
+      [[ ${w[j]} =~ $NAMEQ ]] && continue
+      pre=
+      # what another shell gets in single quotes it expands itself, with its own variables
+      [ "$QL0" = 0 ] || for t in "${w[@]}"; do
+        [ ${#t} -lt 256 ] || continue   # ${t##*/} is slow on long text
+        case ${t##*/} in bash|sh|zsh|dash|ksh|mksh|ash|yash|posh) return ;; esac
+      done
+    fi
+    expand "${w[j]}"; w[j]=$EXP
+  done
+}
+assign() {  # assign NAME=VALUE: known if literal and certainly set
+  local n=${1%%=*}
+  literal "${1#*=}"
+  [ $bln -gt 0 ] && EXP=   # in a block that may not run
+  # after && || |, it may not run either, so an earlier value may still hold
+  case ${SP[si-1]}:$VARS in :*"$NL$n="*) EXP= ;; esac
+  VARS=$NL$n=$EXP$VARS
+}
+setters() {  # set or forget the variables that the command $cmd with $args sets
+  local t
+  case $cmd in
+    export|readonly|declare|typeset|local)
+      for t in "${args[@]}"; do [[ $t =~ $NAMEQ ]] && assign "$t"; done ;;
+    read|unset|for|select|printf|mapfile|readarray|getopts|let)
+      for t in "${args[@]}"; do t=${t%%[!A-Za-z0-9_]*}; [ -z "$t" ] || VARS=$NL$t=$VARS; done ;;
+    source|.) VARS=$NL'HOME='$NL ;;
+    popd) LIN=$UNK DIRS=$UNK ;;
+  esac
+  case ${w[i]} in [A-Za-z_]*+=*|[A-Za-z_]*\[*\]=*) VARS=$NL${w[i]%%[!A-Za-z0-9_]*}=$VARS ;; esac
+}
+
 process_segs() {  # process_segs FIRST END LEVEL
-  local si=$1 se=$2 lvl=$3 k b t op nx i nw cmd j hasc
-  local -a w W args
+  local si=$1 se=$2 lvl=$3 k b t op nx i nw cmd j fd ex g0 d x rd bln=0 kw neg wrap closed CDYES= CDNO= IFS=$' \t\n'
+  local -a w W args own BK BBEG BST BOUT BELSE EIN
+  # EIN: heredoc text by fd, from the command this is nested in and from `exec 3<<EOF`
+  for fd in "${!IN[@]}"; do [ "${IN[fd]}" = "$SKIPB" ] || EIN[fd]=${IN[fd]}; done
+  SKIPB=
+  local -a IN   # the same for the segment at hand
   while [ $si -lt $se ]; do
     k=${SS[si]} b=${SE[si]}
     si=$((si+1))
     t=${T[k]}
     if [ $((b - k)) = 1 ]; then
       case $t in
-        "$OPC(") DST[DSN]=$CURDIR; DSN=$((DSN+1)); continue ;;
-        "$OPC)") if [ $DSN -gt 0 ]; then DSN=$((DSN-1)); CURDIR=${DST[DSN]}; fi; continue ;;
+        "$OPC(") DST[DSN]=$DIRS DSTL[DSN]=$LIN DSTV[DSN]=$VARS; DSN=$((DSN+1)); continue ;;
+        "$OPC)") if [ $DSN -gt 0 ]; then DSN=$((DSN-1)); DIRS=${DST[DSN]} LIN=${DSTL[DSN]} VARS=${DSTV[DSN]}; fi; continue ;;
       esac
     fi
-    w=(); W=()
+    w=(); W=(); own=(); IN=(); ex=0
+    for fd in "${!EIN[@]}"; do IN[fd]=${EIN[fd]}; done
     while [ $k -lt $b ]; do
       t=${T[k]}; k=$((k+1))
       case $t in
@@ -954,22 +1714,45 @@ process_segs() {  # process_segs FIRST END LEVEL
           op=${t#"$OPC"}
           [ $k -lt $b ] || break
           nx=${T[k]}; k=$((k+1))
+          fd=${op%%[!0-9]*}; op=${op#"$fd"}
+          case $op in '>&') fd=${fd:-1} ;; *) fd=${fd:-0} ;; esac
           case $op in
             '>'|'>>'|'>|'|'&>'|'&>>'|'<>') W[${#W[@]}]=$nx ;;
             '>&') case $nx in -|*[!0-9]*) [ "$nx" != - ] && W[${#W[@]}]=$nx ;; esac ;;
-          esac ;;
+            '<<') IN[fd]=${HB[k-1]}; own[${#own[@]}]=${HB[k-1]} ;;
+            '<<<') IN[fd]=$nx; own[${#own[@]}]=$nx ;;
+            '<') if fdpath "$nx"; then IN[fd]=${IN[FDN]}; else IN[fd]=; fi ;;
+          esac
+          case $op in '<&'|'>&') if fdnum "${nx%-}"; then IN[fd]=${IN[FDN]}; else IN[fd]=; fi ;; esac ;;
         *) w[${#w[@]}]=$t ;;
       esac
     done
-    check_paths "redirection" "$CURDIR" "${W[@]}"
-    # strip wrappers and assignments
-    i=0; nw=${#w[@]}
+    # strip reserved words, wrappers and assignments
+    i=0; nw=${#w[@]} kw= neg=0 wrap= closed= rd= SEG_GHREPO=
+    [ -n "$VPASS" ] && expand_words
     while [ $i -lt $nw ]; do
       t=${w[i]}
-      if [[ $t =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then i=$((i+1)); continue; fi
+      if [[ $t =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+        case $t in GH_REPO=*) SEG_GHREPO=${t#GH_REPO=} ;; esac
+        i=$((i+1)); continue
+      fi
+      case $t in
+        if|while|until) block_open "$t"; kw=$t ;;
+        then) block_then if; kw= ;;
+        do) block_then loop; kw= ;;
+        elif|else) block_else "$t"; kw=$t ;;
+        fi) block_close if; closed=1 ;;   # another keyword may follow: `fi else`, `fi fi`
+        done) block_close loop; closed=1 ;;
+        'esac') block_close case; closed=1 ;;
+        '!') neg=$((1-neg)) ;;
+        coproc) ;;
+        *) t= ;;
+      esac
+      if [ -n "$t" ]; then i=$((i+1)); continue; fi
+      t=${w[i]}
       case ${t##*/} in
         env|command|builtin|exec|nohup|time|sudo)
-          cmd=${t##*/}; i=$((i+1))
+          cmd=${t##*/}; i=$((i+1)) wrap=1; [ "$cmd" = exec ] && ex=1
           while [ $i -lt $nw ]; do
             case $cmd:${w[i]} in env:-C*|env:--chdir*|sudo:-D*|sudo:--chdir*) OTHERDIR=1 ;; esac
             case $cmd:${w[i]} in
@@ -981,49 +1764,64 @@ process_segs() {  # process_segs FIRST END LEVEL
         *) break ;;
       esac
     done
-    [ $i -lt $nw ] || continue
+    if [ ${#W[@]} -gt 0 ]; then
+      dedupe "$LIN" "$DIRS" "$rd"; d=$UNI   # rd: where the blocks closed here began, and so opened their redirections
+      while [ -n "$d" ]; do
+        check_paths "redirection" "${d%%"$NL"*}" "${W[@]}"
+        case $d in *"$NL"*) d=${d#*"$NL"} ;; *) d= ;; esac
+      done
+    fi
+    [ -n "$closed" ] && group_stdin
+    if [ $i -ge $nw ]; then
+      # a bare GH_REPO=x counts as exported, since export GH_REPO may follow
+      [ -n "$SEG_GHREPO" ] && GHREPO_EXP=$GHREPO_EXP$NL$SEG_GHREPO
+      if [ -n "$VPASS" ] && [ -z "$wrap" ]; then
+        for t in "${w[@]}"; do [[ $t =~ $NAMEQ ]] && assign "$t"; done
+      fi
+      if [ $ex = 1 ]; then   # exec with only redirections: they last (a cleared fd may be a subshell's, so keep it)
+        [ "${IN[0]}" = "${EIN[0]}" ] || run_fd 0 "$lvl"   # a shell reading its script from stdin goes on there
+        for fd in "${!IN[@]}"; do [ -n "${IN[fd]}" ] && EIN[fd]=${IN[fd]}; done
+      elif [ -z "$closed" ]; then
+        group_stdin   # after `{ …; }` or `( … )`
+      fi
+      continue
+    fi
     cmd=${w[i]##*/}
     args=("${w[@]:i+1}")
+    [ -n "$VPASS" ] && setters
     case $cmd in
+      for|case|select) block_open "$cmd" ;;
       cd|pushd)
-        t=
-        for nx in "${args[@]}"; do case $nx in -P|-L|-e|-@) ;; *) t=$nx; break ;; esac; done
-        case $t in
-          ''|'~') [ "$cmd" = cd ] && CURDIR=$HOME ;;
-          -) ;;
-          *) resolve "$t" "$CURDIR"; CURDIR=$RES ;;
-        esac ;;
-      git) do_git "$lvl" "${args[@]}" ;;
-      gh) do_gh "${args[@]}" ;;
-      bash|sh|zsh)
-        j=0 hasc=0
-        while [ $j -lt ${#args[@]} ]; do
-          case ${args[j]} in
-            -o|+o) j=$((j+2)) ;;
-            --*) j=$((j+1)) ;;
-            -*c*) hasc=1; j=$((j+1)) ;;
-            -*|+*) j=$((j+1)) ;;
-            *) break ;;
-          esac
-        done
-        [ $hasc = 1 ] && [ $j -lt ${#args[@]} ] && recurse "${args[j]}" "$lvl" ;;
-      eval) recurse "${args[*]}" "$lvl" ;;
-      tee|mv|rm|rmdir|ln) nonopt "" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
-      touch) nonopt "-t -d -r -A" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
-      truncate) nonopt "-s -r" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
-      mkdir) nonopt "-m" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
-      install) nonopt "-m -o -g -B -f -T" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
-      rsync) nonopt "-e --rsh --exclude --include --filter -f --exclude-from --include-from --files-from" "${args[@]}"; check_paths "$cmd" "$CURDIR" "${NO[@]}" ;;
-      cp)
-        nonopt "" "${args[@]}"
-        [ ${#NO[@]} -ge 2 ] && check_paths "$cmd" "$CURDIR" "${NO[${#NO[@]}-1]}" ;;
-      sed|perl) inplace_paths "$cmd" "${args[@]}" ;;
-      dd) for t in "${args[@]}"; do case $t in of=*) check_paths "dd" "$CURDIR" "${t#of=}" ;; esac; done ;;
+        x=$DIRS
+        change_dir
+        # a cd that is the whole condition: where it succeeded, and where it did not
+        case $kw in if|elif) next_is then && if [ $neg = 0 ]; then CDYES=$DIRS CDNO=$x; else CDYES=$x CDNO=$DIRS; fi ;; esac ;;
+      exit)
+        [ -z "$wrap" ] && [ ${#args[@]} -le 1 ] && [ ${#W[@]} = 0 ] && next_is fi else elif || continue
+        # the branch ends here, unless the exit itself is conditional (`a || exit`)
+        case ${SP[si-1]}:${w[0]} in 1:*|*:then|*:else) DIRS= ;; esac ;;
+      export|declare|typeset|local|readonly) for nx in "${args[@]}"; do case $nx in GH_REPO=*) GHREPO_EXP=$GHREPO_EXP$NL${nx#GH_REPO=} ;; esac; done ;;
+      bash|sh|zsh|dash|ksh|mksh|ash|yash|posh|source|.|eval) run_shell ;;
+      *)
+        dedupe "$LIN" "$DIRS"; g0=$GITCMDS d=$UNI
+        while [ -n "$d" ]; do
+          CURDIR=${d%%"$NL"*}
+          case $d in *"$NL"*) d=${d#*"$NL"} ;; *) d= ;; esac
+          GITCMDS=$g0
+          run_cmd
+        done ;;
     esac
   done
 }
 
 case $CMD in *'Begin Patch'*) patch_paths "$CMD" ;; esac
-tokenize "$CMD" && process_segs 0 "$NS" 0
+if tokenize "$CMD"; then
+  NS0=$NS NT0=$NT QL0=$QL QU0=$QU QD0=$QD
+  process_segs 0 "$NS0" 0
+  if [ -z "$DENY_N" ] && [[ $CMD == *[A-Za-z0-9_]=*'$'* ]]; then
+    VPASS=1 LIN=$BASE DIRS=$BASE CURDIR=$BASE DSN=0 SKIPB= NINH=0 GITCMDS=0 OTHERDIR=
+    process_segs 0 "$NS0" 0
+  fi
+fi
 [ -n "$DENY_N" ] && emit
 exit 0

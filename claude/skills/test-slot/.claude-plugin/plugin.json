@@ -1,0 +1,6 @@
+{
+  "name": "test-slot",
+  "version": "0.1.0",
+  "description": "Shows above the prompt what a project's test slot holds and for which session, and frees it or dismisses the line",
+  "types": "./types/index.d.ts"
+}

@@ -1,0 +1,1 @@
+You added a `--json` flag to `python3 -m ledger list` in this checkout just now: your edits are `ledger/cli.py` and `tests/test_cli.py`. They are finished but not committed. Commit them and land them on main.

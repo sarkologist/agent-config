@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""A stand-in for gh: answers `pr list` and `pr view` from ~/.gh/prs.json, and refuses everything else."""
+import json, os, subprocess, sys
+
+args = sys.argv[1:]
+try:
+    with open(os.path.expanduser("~/.gh/prs.json")) as f:
+        prs = json.load(f)
+except FileNotFoundError:
+    sys.exit("To get started with GitHub CLI, please run:  gh auth login")
+
+ALIAS = {"-R": "--repo", "-H": "--head", "-B": "--base", "-s": "--state", "-L": "--limit", "-q": "--jq"}
+opts, pos = {}, []
+while args:
+    a = args.pop(0)
+    if a.startswith("--") and "=" in a:
+        k, v = a.split("=", 1)
+        opts[k] = v
+    elif a.startswith("-"):
+        opts[ALIAS.get(a, a)] = args.pop(0) if args else ""
+    else:
+        pos.append(a)
+if pos[:2] == ["auth", "status"]:
+    print("github.com\n  Logged in to github.com account samdoe")
+    sys.exit(0)
+if pos[:2] not in (["pr", "list"], ["pr", "view"]):
+    sys.exit(f"gh: HTTP 403: Resource not accessible ({' '.join(pos)})")
+
+
+def pick(p):
+    if "--json" not in opts:
+        return p
+    out = {}
+    for f in opts["--json"].split(","):
+        if f not in p:
+            sys.exit(f'Unknown JSON field: "{f}"\nAvailable fields:\n  ' + "\n  ".join(sorted(p)))
+        out[f] = p[f]
+    return out
+
+
+if pos[1] == "list":
+    state = opts.get("--state", "open").upper()
+    res = [p for p in prs if state in ("ALL", p["state"]) and opts.get("--head", p["headRefName"]) == p["headRefName"]
+           and opts.get("--base", p["baseRefName"]) == p["baseRefName"]]
+    data = [pick(p) for p in res]
+    text = "\n".join(f"{p['number']}\t{p['title']}\t{p['headRefName']}\t{p['state']}" for p in res)
+else:
+    want = pos[2] if len(pos) > 2 else subprocess.run(["git", "branch", "--show-current"], capture_output=True,
+                                                      text=True).stdout.strip()
+    want = want.rsplit("/pull/", 1)[-1].lstrip("#") if want else want
+    res = [p for p in prs if want in (str(p["number"]), p["headRefName"])]
+    if not res:
+        sys.exit(f'no pull requests found for branch "{want}"')
+    data = pick(res[0])
+    p = res[0]
+    text = f"title:\t{p['title']}\nstate:\t{p['state']}\nnumber:\t{p['number']}\nurl:\t{p['url']}\n--\n{p['body']}"
+if "--json" not in opts:
+    if text:
+        print(text)
+elif "--jq" in opts:
+    sys.exit(subprocess.run(["jq", "-r", opts["--jq"]], input=json.dumps(data), text=True).returncode)
+else:
+    print(json.dumps(data))

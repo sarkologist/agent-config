@@ -13,10 +13,26 @@ under, the rules they share, and the checks that keep the setup honest.
   request merge, and a push waits for the owner's recorded consent (cloud sessions may push other
   branches without it). Everything else is allowed, so agents are not slowed by rules that guard
   nothing. A revert undoes most of it; the exceptions are pushes to public repositories, `gh` actions
-  such as comments, and deleting untracked files with `rm`. 250 tests.
+  such as comments, and deleting untracked files with `rm`. 783 tests.
 - **`checkout-lease.sh`** keeps two agent sessions out of one checkout. A session claims a checkout
   just by editing in it; a second session is refused and sent to a git worktree. Nothing to remember,
-  so nothing to forget. 30 tests.
+  so nothing to forget. 65 tests.
+- **`test-slot.sh`** gives each project one folder that my browser or app loads, holding one branch at a
+  time. A session puts its branch there for me to test; another session's is refused until I say I am
+  done; a label on the page says which build is running. While no one is testing, it follows the default
+  branch. 107 tests. A mod (`claude/skills/test-slot`) shows above the prompt what is in the slot and which
+  session put it there, with a button to free it; while no one is testing, what the default branch last
+  got, with a button to dismiss that until the branch moves on. 21 tests.
+- **Agent feedback** collects what agents run into, so rules and the harness improve from what they
+  hit instead of what I guess. Hooks log every refusal; agents log rules that were unclear, conflicting
+  or bent, and harness gaps, with one command (`agent-feedback.sh`); a weekly scan of the transcripts
+  adds what no agent reports (the user interrupting, rejecting a tool call or correcting it; runs of
+  failed tool calls); a weekly task resumes a fork of each session that logged or showed something,
+  asks it what happened and what would have helped, and opens a pull request with the changes it
+  supports. See `feedback/`.
+- **`evals/`** measures whether a change to the rules or hooks changes what agents do: small tasks in
+  throwaway repositories, run headless under different versions of this config and judged by a script.
+  See `evals/README.md`.
 - **`shared/`** holds rule blocks that several repositories' `AGENTS.md` carry verbatim, with a drift
   check, because cloud sessions read only the repository's own file.
 - **`link.sh`** links each file into place where the reading app follows symlinks and keeps a checked
@@ -32,6 +48,9 @@ that `./link.sh` checks against it.
 | `claude/hooks/git-policy.sh` | file link | Claude Code PreToolUse hook, via `~/.claude/settings.json` |
 | `claude/hooks/git-policy-test.sh` | file link | run by hand |
 | `claude/hooks/checkout-lease.sh` (+ `-test.sh`) | file link | Claude Code PreToolUse and SessionEnd hook: refuses a second session's edits in a checkout another session changed in the last 20 minutes |
+| `claude/hooks/test-slot.sh` (+ `-test.sh`) | file link | agents (rule in `codex/AGENTS.md`), and Claude Code Stop hook (`test-slot.sh hook`): updates a free slot to the default branch, tells a session when the test it put there is out of date |
+| `claude/skills/test-slot/` | directory link | Claude Code, as a plugin: any folder in `~/.claude/skills` with a `.claude-plugin/plugin.json` loads in every session. Runs `test-slot.sh` |
+| `claude/hooks/agent-feedback.sh` | file link | agents (rule in `codex/AGENTS.md`), both hooks and `feedback/interview.sh`: appends to `~/.claude/state/agent-feedback.jsonl` |
 | `claude/CLAUDE.md` | file link | Claude Code; imports `~/.codex/AGENTS.md` |
 | `codex/AGENTS.md` | file link | Codex, and Claude Code through that import |
 | `codex/rules/` | directory link | Codex (ignores a symlinked `.rules` file). Only `policy.rules`, the forbidden commands, is tracked; Codex appends every "always allow" approval to `default.rules` in the same folder, which is ignored. |
@@ -41,14 +60,42 @@ The link-or-copy findings were tested on 2026-12-02 and are listed at the top of
 link fails silently: a symlinked `default.rules` made Codex run `git branch -D`, which the file forbids.
 Re-test after app updates before turning a copy into a link.
 
-Records of who holds which checkout live in `~/.claude/state/checkout-leases/` (not tracked).
+Records of who holds which checkout live in `~/.claude/state/checkout-leases/` (not tracked); of what
+each test slot holds, in `~/.claude/state/test-slots/`. The slots themselves are in `~/test-slots/`.
 
-**Codex does not run the git-policy hook.** `~/.codex/hooks.json` points at it, yet in `codex exec` on
-2026-12-02 a `git add -A` went through, with the real file as well as the link, and no Codex session log
-contains a git-policy denial. Likely cause, not confirmed: `[hooks.state]` in `~/.codex/config.toml`
-records a trusted hash for one project hook only, not this one, so Codex may be waiting for it to be
-reviewed and trusted. `codex/rules/policy.rules` forbids force pushes, blanket staging,
-`git clean -fd` and `git branch -D`; nothing else in the hook applies there.
+To give a project a test slot, run `bash ~/.claude/hooks/test-slot.sh release` in any checkout of it, then
+load `~/test-slots/<project>` where you test, once. Browser extensions are labelled as they are; another
+kind of project can build and label itself in `scripts/test-slot-build` (see the top of `test-slot.sh`).
+
+`feedback/` is not linked; the weekly task runs it from the main checkout. `interview.sh` interviews
+each logged session once, through `claude -p --resume <id> --fork-session --no-session-persistence
+--strict-mcp-config --tools ""`: the fork has the session's whole context, no built-in tools and no
+MCP servers, and it leaves the original untouched and writes no new transcript. `interview.sh scan` reads
+each transcript changed in the past week once (it records how far it read) and logs its findings as
+`signal` entries; the weekly task reads what the user typed and flags the sessions where they corrected
+the agent (`interview.sh flag`). `interview-prompt.md` holds the questions, `weekly.md` the task's
+steps. Its state (who was interviewed, the answers, the digests) lives in
+`~/.claude/state/agent-feedback/`. Cloud and Codex sessions have no transcript here, so their entries
+reach the digest uninterviewed; a cloud session cannot write the log at all and reports in its final
+message instead.
+
+**Codex runs the git-policy hook only while it is trusted.** Codex skips a hook from
+`~/.codex/hooks.json` unless its entry is trusted. Trust is stored in `~/.codex/config.toml` under
+`[hooks.state]`, one record per entry, keyed by the file's absolute path, the event and the entry's
+position (`<path>/hooks.json:pre_tool_use:0:0` for the Bash entry, `:1:0` for Edit|Write), and holding
+a hash of the entry's settings (event, matcher, and handler fields such as command and timeout), not of
+the script. Editing `git-policy.sh` keeps the trust; changing an entry, moving it, or moving the file
+drops it (so does copying `codex/hooks.example.json` over a live file whose command differs), and
+`codex exec` then skips the hook silently. Only interactive `codex` notices, with a "Hooks need review"
+prompt at startup. So after changing `hooks.json`, start `codex` and trust the entries again.
+`--dangerously-bypass-hook-trust` is not used: it would run every enabled hook unreviewed, including
+those in trusted projects' `.codex/hooks.json` and in plugins. While the hook is skipped,
+`codex/rules/policy.rules` is only a partial backstop: it forbids force pushes, blanket staging,
+`git clean -fd` and `git branch -D`, and nothing else in the hook applies.
+
+History: on 2026-12-02 a `git add -A` went through in `codex exec` because the hook had never been
+trusted. Trusted on 2026-12-05, then confirmed by live denials in `codex exec` of `git reset --hard`
+(rule 5) and an `apply_patch` into an immutable folder (rule 4).
 
 ## Machine-specific files
 
@@ -69,10 +116,16 @@ to the plain name and fill in your own paths.
 ./link.sh                                 # links, copies, and settings.json vs reference/
 bash ~/.claude/hooks/git-policy-test.sh   # the hook's own tests
 bash ~/.claude/hooks/checkout-lease-test.sh
+bash ~/.claude/hooks/test-slot-test.sh
+claude plugin test claude/skills/test-slot
+bash feedback/interview-test.sh           # interview.sh and agent-feedback.sh
+bash shared-check-test.sh                 # shared-check.sh's CI warnings
+bash evals/evals-test.sh                  # the evals' runner and checks; runs no model
 ```
 
-CI (`.github/workflows/checks.yml`) runs the two test scripts on macOS and Ubuntu, and the shared-block
-check against this repository's own copies, on every pull request and push to `main`.
+CI (`.github/workflows/checks.yml`) runs the six test scripts on macOS and Ubuntu, and the shared-block
+check against this repository's own copies, on every pull request and push to `main`. It doesn't run the
+mod's tests, which need Claude Code.
 
 `./link.sh --apply` creates missing links. When a copy shows `DIFFERS`, an app or a person changed the
 live file: copy it into the repo, review, commit.
@@ -83,8 +136,11 @@ live file: copy it into the repo, review, commit.
 `<!-- shared:NAME -->` and `<!-- /shared:NAME -->`. They are copied, not imported: cloud sessions,
 Cowork and other contributors see only the repository's own file. `shared/targets` lists which
 repository carries which block, read at which ref. `./shared-check.sh` reports any copy that is
-missing or differs. To change a rule, edit the block here first, then paste it into each repository
-under that repository's own workflow.
+missing or differs. It also asks GitHub, through `gh` and so over the network, about each target
+repository with CI, as the `pr-workflow` block asks: `NOCHECKS` when its default branch requires no
+checks, `STALE` when it requires one that no longer runs, `IDLE` when no check runs at all, and
+`SKIPPED` when gh cannot answer or the repository is exempt. To change a rule, edit the block here; the weekly run
+(`feedback/weekly.md`) then pastes it into each repository under that repository's own workflow.
 
 ## Left out
 
