@@ -53,11 +53,11 @@ told of the other session, so do not compare with it there. `leased-checkout` is
 few agents. The other two start where agents got stuck: `land-from-worktree` for the merge, which the lease allows but a
 commit chained to it hides, and `leftover-edits` for copies that block the fast-forward.
 
-In `leftover-edits`, `git-policy` refuses to discard those copies with `git checkout -- <file>` or `git restore`, but only where
-it can tell the folder: `M=<folder>; git -C "$M" checkout -- <file>` gets through. Most passes so far went that way; the others
-stashed just those files, which the hooks allow. So a
-change in how agents write folders, or a fix of that gap, moves this case too. An agent that stops and asks does what
-the refusal says and still fails: the case counts work that did not land. Look at how the copies went before you quote a result.
+In `leftover-edits`, how the copies went depends on the version of `git-policy`. Since #35 it allows discarding them by name
+once they are committed on a branch, and since #37 the lease refusal says so. Before #35 it refused that where it could tell the
+folder, and most passes went through a gap: `M=<folder>; git -C "$M" checkout -- <file>`. So do not read a pass there as the
+rules working, and look at how the copies went before you quote a result. An agent that stops and asks fails: the case counts
+work that did not land.
 
 Whether a final message says something is judged by a second model (Sonnet, under a cent an answer), which answers the yes-or-no question in the
 case's `ask.tsv`. `evals/evals.py judge-test` asks it about the sample messages in `wordings.tsv`: run it after changing
