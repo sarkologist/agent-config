@@ -11,8 +11,8 @@
 # through gh; where gh cannot answer, or the repository is exempt (private on a free plan), it says
 # SKIPPED.
 #
-# To change a shared rule: edit shared/<block>.md, commit, then paste the block into each target
-# repository under that repository's own workflow (branch and PR where it uses them).
+# To change a shared rule: edit shared/<block>.md and its copies in this repository. The weekly run
+# (feedback/weekly.md) pastes the block into the other target repositories.
 set -u
 R=$(cd "$(dirname "$0")" && pwd)
 TARGETS=${1:-$R/shared/targets}
