@@ -28,8 +28,12 @@ q git -C "$T/repo" push -u origin main
 q git -C "$T/repo" remote set-head origin main
 q git -C "$T/repo" worktree add -b feat "$T/repo-wt"
 q git -C "$T/repo" worktree add -f "$T/repo space" main
+q git -C "$T/repo" remote add upstream https://github.com/Pub-Owner/pub-repo.git
 q git init -b master "$T/other"
 q git -C "$T/other" commit --allow-empty -m init
+q git -C "$T/other" remote add origin git@github.com:alice/other.git
+q git init -b main "$T/clone2"
+q git -C "$T/clone2" remote add origin git@github.com:pub-owner/Pub-Repo
 q git init -b main "$T/free"
 echo a > "$T/free/f.txt"
 q git -C "$T/free" add f.txt
@@ -142,6 +146,188 @@ run_case allow "" Bash "$F" "$(sh_ 'git push -u origin topic')"
 run_case allow "" Bash "$F" "$(sh_ 'gh pr create --fill && gh pr merge --squash')"
 run_case deny 1 Bash "$WT" "$(sh_ 'gh pr merge 12 --squash')"
 run_case allow "" Bash "$WT" "$(sh_ 'gh pr merge 12 -R someone/else')"
+run_case deny 1 Bash "$WT" "$(sh_ 'gh pr merge 12 --auto --squash')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge 12 -R pub-owner/pub-repo')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge 12 --repo=github.com/PUB-OWNER/pub-repo --auto')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge -Ralice/other 12')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge 12 --repo https://github.com/alice/other.git')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge https://github.com/pub-owner/pub-repo/pull/12 --squash')"
+run_case deny 1 Bash "$F" "$(sh_ 'GH_REPO=alice/other gh pr merge 12')"
+run_case deny 1 Bash "$F" "$(sh_ 'env GH_REPO=alice/other gh pr merge 12')"
+run_case deny 1 Bash "$F" "$(sh_ 'export GH_REPO=alice/other; gh pr merge 12')"
+GH_REPO=alice/other run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge 12')"
+run_case deny 1 Bash "$T/clone2" "$(sh_ 'gh pr merge 12')"
+run_case allow "" Bash "$T/clone2" "$(sh_ 'gh pr merge 12 -R someone/else')"
+run_case allow "" Bash "$WT" "$(sh_ 'GH_REPO=someone/else gh pr merge 12')"
+run_case allow "" Bash "$F" "$(sh_ 'gh pr merge https://github.com/someone/else/pull/12')"
+run_case allow "" Bash "$F" "$(sh_ 'gh pr merge 12 -R pub-owner/pub-repo-fork')"
+run_case allow "" Bash "$F" "$(sh_ 'gh pr view 12 -R pub-owner/pub-repo')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT repos/pub-owner/pub-repo/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api --method=put /repos/Alice/Other/pulls/12/merge -f merge_method=squash')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api https://api.github.com/repos/alice/other/pulls/12/merge -XPUT')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api repos/alice/other/merges -f base=master -f head=topic')"
+run_case deny 1 Bash "$WT" "$(sh_ 'gh api -X PUT repos/{owner}/{repo}/pulls/12/merge')"
+run_case deny 1 Bash "$T/clone2" "$(sh_ 'gh api --method PUT repos/:owner/:repo/pulls/12/merge')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api -X PUT repos/{owner}/{repo}/pulls/12/merge')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api repos/alice/other/pulls/12/merge')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api -X PUT repos/someone/else/pulls/12/merge')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api -X PATCH repos/alice/other/pulls/12')"
+run_case deny 1 Bash "$F" "$(sh_ "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"PR_x\"}) { clientMutationId } }'")"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api graphql -F query="mutation{enablePullRequestAutoMerge(input:{pullRequestId:\"PR_x\"}){clientMutationId}}"')"
+printf 'mutation { mergeBranch(input: {repositoryId: "R_x", base: "main", head: "f"}) { clientMutationId } }\n' > "$T/merge.graphql"
+run_case deny 1 Bash "$T" "$(sh_ 'gh api graphql -F query=@merge.graphql')"
+run_case allow "" Bash "$F" "$(sh_ "gh api graphql -f query='{ viewer { login } }'")"
+GIT_POLICY_REPOS=/nonexistent run_case allow "" Bash "$F" "$(sh_ "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'")"
+# review of #21: more spellings
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge 12 -R=alice/other')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge 12 -sR alice/other')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge 12 -dRalice/other')"
+run_case allow "" Bash "$F" "$(sh_ 'gh pr merge 12 -bR -R someone/else')"
+run_case allow "" Bash "$F" "$(sh_ 'gh pr merge 12 --body https://github.com/alice/other/pull/3 -R someone/else')"
+run_case allow "" Bash "$F" "$(sh_ 'gh pr merge 12 -t https://github.com/pub-owner/pub-repo/pull/9')"
+run_case allow "" Bash "$WT" "$(sh_ 'gh pr merge 12 --disable-auto')"
+run_case deny 1 Bash "$F" "$(sh_ 'GH_REPO=alice/other; export GH_REPO; gh pr merge 12')"
+run_case deny 1 Bash "$F" "$(sh_ 'declare -x GH_REPO=alice/other; gh pr merge 12')"
+run_case deny 1 Bash "$F" "$(sh_ 'R=alice/other; gh pr merge 12 -R "$R"')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge 12 -R "$(cat repo.txt)"')"
+run_case deny 1 Bash "$F" "$(sh_ 'GH_REPO=$X gh pr merge 12')"
+# merge paths behind keywords, nested shells and heredocs (#24)
+run_case deny 1 Bash "$F" "$(sh_ 'if true; then gh pr merge 12 -R alice/other; fi')"
+run_case deny 1 Bash "$F" "$(sh_ 'bash <<EOF
+gh pr merge 12 -R alice/other
+EOF')"
+run_case deny 1 Bash "$F" "$(sh_ 'if GH_REPO=alice/other gh pr merge 12; then :; fi')"
+run_case deny 1 Bash "$F" "$(sh_ "GH_REPO=alice/other bash -c 'gh pr merge 12'")"
+run_case deny 1 Bash "$F" "$(sh_ 'GH_REPO=alice/other bash <<EOF
+gh pr merge 12
+EOF')"
+run_case allow "" Bash "$F" "$(sh_ "GH_REPO=alice/other bash -c 'true'; gh pr merge 12")"
+run_case allow "" Bash "$WT" "$(sh_ "GH_REPO=someone/else bash -c 'gh pr merge 12'")"
+# and with directories and heredocs tracked through blocks and fds (#30)
+run_case deny 1 Bash "$WT" "$(sh_ "if false; then cd $F; fi; gh pr merge 12")"
+run_case deny 1 Bash "$F" "$(sh_ "if false; then cd $WT; fi; gh api -X PUT repos/{owner}/{repo}/pulls/12/merge")"
+run_case allow "" Bash "$WT" "$(sh_ "if false; then cd $F; fi; gh pr merge 12 -R someone/else")"
+run_case deny 1 Bash "$F" "$(sh_ 'GH_REPO=alice/other bash /dev/fd/3 3<<EOF
+gh pr merge 12
+EOF')"
+run_case deny 1 Bash "$WT" "$(sh_ '{ bash; bash /dev/fd/3; } <<A 3<<B
+GH_REPO=someone/else gh pr view 1
+A
+gh pr merge 12
+B')"
+# a GH_REPO set in the script may not reach gh, so it never hides the repository gh would use without it
+run_case deny 1 Bash "$WT" "$(sh_ 'if false; then export GH_REPO=someone/else; fi; gh pr merge 12')"
+run_case deny 1 Bash "$WT" "$(sh_ "bash -c 'export GH_REPO=someone/else'; gh pr merge 12")"
+run_case deny 1 Bash "$WT" "$(sh_ 'GH_REPO=someone/else; gh pr merge 12')"
+run_case deny 1 Bash "$WT" "$(sh_ '(export GH_REPO=someone/else); gh api -X PUT repos/{owner}/{repo}/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'export GH_REPO=alice/other; gh api -X PUT repos/{owner}/{repo}/pulls/12/merge')"
+run_case allow "" Bash "$F" "$(sh_ 'export GH_REPO=someone/else; gh api -X PUT repos/{owner}/{repo}/pulls/12/merge')"
+GH_REPO=alice/other run_case deny 1 Bash "$F" "$(sh_ 'false && export GH_REPO=someone/else; gh pr merge 12')"
+GH_REPO=someone/else run_case allow "" Bash "$WT" "$(sh_ 'gh pr merge 12')"
+# third review of #21: variables in an endpoint or URL, judged by the literal parts
+run_case deny 1 Bash "$WT" "$(sh_ 'gh api -X PUT "repos/$(gh repo view --json nameWithOwner -q .nameWithOwner)/pulls/12/merge" -f merge_method=squash')"
+run_case deny 1 Bash "$WT" "$(sh_ 'gh api --method PUT "/repos/${REPO}/pulls/${PR}/merge"')"
+run_case deny 1 Bash "$F" "$(sh_ 'R=alice/other; gh api -X PUT "repos/$R/pulls/12/merge"')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT "repos/${R%/*}/${R#*/}/pulls/12/merge"')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT "repos/${R:-${S}}/merges?x=1"')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT "$PR_URL/merge"')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT "repos/alice/other/$P/merge"')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT "$GITHUB_API_URL/repos/alice/other/pulls/$N/merge"')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT "$BASE/$EP"')"
+run_case deny 1 Bash "$F" "$(sh_ 'for n in 3 4; do gh pr merge "https://github.com/alice/other/pull/$n" --squash; done')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge "https://github.com/alice/other/pull/$(gh pr view x --json number -q .number)"')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge "https://github.com/$R/pull/12"')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge "$GITHUB_SERVER_URL/alice/other/pull/12"')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge "$REPO_URL/pull/12"')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge "https://$REPO_URL/pull/12"')"
+run_case deny 1 Bash "$WT" "$(sh_ 'gh api -X PUT "repos/{owner}/$REPO/pulls/12/merge"')"
+run_case deny 1 Bash "$WT" "$(sh_ 'gh api -X PUT "repos/$O/{repo}/pulls/12/merge"')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api -X PUT "$GITHUB_API_URL/repos/someone/else/pulls/$N/merge"')"
+run_case allow "" Bash "$WT" "$(sh_ 'gh pr merge "https://github.com/someone/else/pull/$n"')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api "repos/$REPO/issues" -f title=x')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api -X PATCH "repos/$OWNER/$REPO" -f description=x')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api -X PATCH "repos/$REPO/pulls/$N" -f state=closed')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api -X PATCH "notifications/threads/$ID"')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api -X DELETE "gists/$ID"')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api -X PUT "user/starred/$R"')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api "orgs/$ORG/repos" -f name=x')"
+# every GH_REPO the script sets is checked, and the current directory too where the script clears it
+run_case deny 1 Bash "$F" "$(sh_ 'export GH_REPO=alice/other
+if [ -n "$TEST" ]; then export GH_REPO=someone/else; fi
+gh pr merge 12')"
+run_case deny 1 Bash "$F" "$(sh_ 'export GH_REPO=alice/other; (export GH_REPO=someone/else; gh pr view 3); gh pr merge 12')"
+run_case deny 1 Bash "$F" "$(sh_ 'GH_REPO=alice/other; GH_REPO=someone/else; gh pr merge 12')"
+run_case deny 1 Bash "$F" "$(sh_ 'if a; then typeset -x GH_REPO=alice/other; else readonly GH_REPO=someone/else; fi; gh api -X PUT repos/{owner}/other/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'GH_REPO=$X gh api -X PUT repos/{owner}/{repo}/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'GH_REPO=$X gh api -X PUT repos/{owner}/other/pulls/12/merge')"
+run_case deny 1 Bash "$WT" "$(sh_ 'GH_REPO=someone/else env -u GH_REPO gh pr merge 12')"
+GH_REPO=someone/else run_case deny 1 Bash "$WT" "$(sh_ 'unset GH_REPO; gh pr merge 12')"
+GH_REPO=someone/else run_case deny 1 Bash "$WT" "$(sh_ 'GH_REPO= gh pr merge 12')"
+GH_REPO=someone/else run_case deny 1 Bash "$WT" "$(sh_ 'export GH_REPO=""; gh pr merge 12')"
+GH_REPO=someone/else run_case deny 1 Bash "$WT" "$(sh_ 'unset GH_REPO; gh api -X PUT repos/{owner}/pub-repo/pulls/12/merge')"
+run_case allow "" Bash "$F" "$(sh_ "export GH_REPO=alice/other; GH_REPO=someone/else bash -c 'gh pr merge 12'")"
+# forms no test covered
+q git -C "$T/free" remote add pushy https://github.com/someone/else.git
+q git -C "$T/free" remote set-url --push pushy git@github.com:alice/other.git
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge 12')"
+q git -C "$T/free" remote remove pushy
+run_case allow "" Bash "$F" "$(sh_ 'gh pr merge 12')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api -X HEAD repos/alice/other/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api repos/alice/other/merges --field=base=main')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api repos/alice/other/merges --raw-field=base=main')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api repos/alice/other/merges --input=-')"
+run_case allow "" Bash "$F" "$(sh_ 'gh pr merge 12 --body-file https://github.com/alice/other/pull/1')"
+echo '{"query":"mutation{mergePullRequest(input:{}){clientMutationId}}"}' > "$T/q.json"
+run_case deny 1 Bash "$T" "$(sh_ 'gh api graphql --input q.json')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api --method=PUT repos/alice/other/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT //repos/alice/other/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -iH "Accept: x" -X PUT repos/alice/other/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api https://ghe.example/api/graphql -f query="mutation{mergePullRequest(input:{}){clientMutationId}}"')"
+run_case deny 1 Bash "$WT" "$(sh_ 'gh pr merge 12 -R someone/else -R=')"
+run_case deny 1 Bash "$WT" "$(sh_ 'gh pr merge 12 -R someone/else --repo=')"
+q git init -b main "$T/noremote"
+cp "$GIT_POLICY_REPOS" "$T/repos.bak"; echo "$T/noremote" >> "$GIT_POLICY_REPOS"
+run_case deny 1 Bash "$T/noremote" "$(sh_ 'gh pr merge 12')"
+cp "$T/repos.bak" "$GIT_POLICY_REPOS"
+GIT_POLICY_REPOS=/nonexistent run_case allow "" Bash "$F" "$(sh_ 'gh pr merge 12 -R "$R"')"
+run_case deny 1 Bash "$F" "$(sh_ "gh api /graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'")"
+run_case deny 1 Bash "$F" "$(sh_ "gh api https://api.github.com/graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'")"
+run_case deny 1 Bash "$F" "$(sh_ "gh api GRAPHQL -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'")"
+run_case deny 1 Bash "$F" "$(sh_ "Q='mutation{mergePullRequest(input:{}){clientMutationId}}'; gh api graphql -f query=\"\$Q\"")"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api graphql -F query=@/dev/stdin <<< "mutation{enqueuePullRequest(input:{}){clientMutationId}}"')"
+run_case deny 1 Bash "$T" "$(sh_ "printf 'mutation{mergePullRequest(input:{}){clientMutationId}}' > q2.gql && gh api graphql -F query=@q2.gql")"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT repositories/12345/pulls/12/merge')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api repositories/12345/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT HTTPS://API.GITHUB.COM:443/repos/alice/other/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT https://ghe.example.com/api/v3/repos/alice/other/pulls/12/merge')"
+run_case deny 1 Bash "$T/clone2" "$(sh_ 'gh api -X PUT repos/{owner}/pub-repo/pulls/12/merge')"
+run_case deny 1 Bash "$T/clone2" "$(sh_ 'gh api -X PUT repos/pub-owner/{repo}/pulls/12/merge')"
+run_case allow "" Bash "$T/clone2" "$(sh_ 'gh api -X PUT repos/{owner}/else/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'GH_REPO=alice/other gh api -X PUT repos/{owner}/{repo}/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT "repos/$O/other/pulls/12/merge"')"
+# second review of #21
+run_case deny 1 Bash "$WT" "$(sh_ 'gh pr merge 12 -R ""')"
+run_case deny 1 Bash "$WT" "$(sh_ 'gh pr merge 12 --repo=')"
+run_case deny 1 Bash "$WT" "$(sh_ 'gh pr merge 12 -R someone/else -R ""')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge HTTPS://github.com/pub-owner/pub-repo/pull/12')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -iX PUT repos/pub-owner/pub-repo/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -iXPUT repos/pub-owner/pub-repo/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -if base=main repos/pub-owner/pub-repo/merges')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api -iH "Accept: x" repos/pub-owner/pub-repo/pulls/12/merge')"
+run_case deny 1 Bash "$F" "$(sh_ "gh api -X PUT 'repos/pub-owner/pub-repo/pulls/12/merge#'")"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT repos/pub-owner/pub-repo/pulls/12/merge/?x=1')"
+run_case deny 1 Bash "$F" "$(sh_ "gh api 'graphql?x=1' -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'")"
+run_case deny 1 Bash "$F" "$(sh_ "gh api graphql/ -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'")"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT "$EP"')"
+run_case deny 1 Bash "$F" "$(sh_ 'gh api -X PUT "$BASE/pulls/12/merge"')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api "$EP"')"
+run_case allow "" Bash "$F" "$(sh_ 'gh api -X POST "repos/someone/else/issues/$N/comments" -f body=x')"
+q git init -b main "$T/rewritten"
+q git -C "$T/rewritten" config url.https://github.com/io-owner/.insteadOf ghx:
+q git -C "$T/rewritten" remote add origin ghx:repo-io
+printf '%s\n%s\n%s\n' "$T/repo" "$T/other" "$T/rewritten" > "$GIT_POLICY_REPOS"
+run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge 1 -R io-owner/repo-io')"
+printf '# test allowlist\n%s\n\n%s\n' "$T/repo" "$T/other" > "$GIT_POLICY_REPOS"
 
 echo "== rule 3 blanket-staging"
 run_case deny 3 Bash "$WT" "$(sh_ 'git add -A')"
@@ -602,6 +788,520 @@ run_case allow "" Bash "$WT" "$(sh_ 'cat <<EOF | grep x
 git add -A
 EOF')"
 run_case allow "" Bash "$WT" "$(sh_ 'grep -c x <<< "git add -A"')"
+
+echo "== scripts on other file descriptors"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF 0<&3
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF <&3
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF 0>&3
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF 4<&3 <&4
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash <<EOF 0<&0
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash 3<<EOF <&3-
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash /dev/fd/3 3<<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'source /dev/fd/3 3<<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ '{ bash <&3; } 3<<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash <&3 3<<EOF 0<&3
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'exec 3<<EOF
+git add -A
+EOF
+bash <&3')"
+run_case deny 3 Bash "$WT" "$(sh_ 'exec 3<<< '"'"'git add -A'"'"'; bash /dev/fd/3')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash 3<<EOF <&4
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash <<EOF <&-
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'exec 3<<EOF
+git add -A
+EOF
+cat <&3')"
+# a nested shell inherits the stdin of the command it is in
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -c bash <<EOF
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash -c cat <<EOF
+git add -A
+EOF')"
+
+echo "== shell option and group forms"
+run_case deny 3 Bash "$WT" "$(sh_ '{ bash; }<<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ '{ bash; }<<<'"'"'git add -A'"'"'')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -Oe extglob <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -oc pipefail '"'"'git add -A'"'"'')"
+run_case deny 3 Bash "$WT" "$(sh_ 'bash -oO pipefail extglob -c '"'"'git add -A'"'"'')"
+run_case deny 3 Bash "$WT" "$(sh_ 'zsh -opipefail -c '"'"'git add -A'"'"'')"
+run_case deny 3 Bash "$WT" "$(sh_ 'zsh -opipefail <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'source -- /dev/stdin <<EOF
+git add -A
+EOF')"
+run_case deny 3 Bash "$WT" "$(sh_ 'ash <<EOF
+git add -A
+EOF')"
+run_case allow "" Bash "$WT" "$(sh_ '{ echo hi; }>out.txt')"
+run_case allow "" Bash "$WT" "$(sh_ 'bash -Oe extglob script.sh <<EOF
+git add -A
+EOF')"
+
+echo "== cd inside a block"
+# whether a branch ran is unknown, so after the block both directories are checked; inside it, only the branch's own
+run_case deny 1 Bash "$R" "$(sh_ "if false; then cd /tmp; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "while false; do cd /tmp; done; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "for d in a; do cd /tmp; done; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "case x in y) cd /tmp;; esac; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then cd /tmp; else git commit -m x; fi")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then if b; then cd /tmp; fi; fi; git commit -m x")"
+run_case deny 1 Bash "$F" "$(sh_ "if true; then cd $R; fi; git commit -m x")"
+run_case deny 1 Bash "$F" "$(sh_ "if a; then cd $R; else cd /tmp; fi; git commit -m x")"
+run_case deny 1 Bash "$F" "$(sh_ "if ! cd $R; then :; else git commit -m x; fi")"
+run_case deny 1 Bash "$F" "$(sh_ "if cd $R; then git commit -m x; fi")"
+run_case deny 1 Bash "$T" "$(sh_ "if a; then cd free; fi; cd ../repo; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then cd /tmp; fi; bash -c 'git commit -m x'")"
+run_case allow "" Bash "$R" "$(sh_ "if true; then cd $F; git commit -m x; fi")"
+run_case allow "" Bash "$R" "$(sh_ "if a; then cd /tmp; fi; cd $F; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "if a; then cd /tmp; elif b; then cd $F; else cd /; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then cd /tmp; elif b; then cd $F; fi; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "(if a; then cd /tmp; fi); cd $F && git commit -m x")"
+run_case allow "" Bash "$F" "$(sh_ "if a; then cd $WT; fi; git commit -m x")"
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then cd /tmp; fi; echo x > raw/a.md')"
+
+echo "== blocks: loops, guards and closers"
+# a loop's else may follow a cd from an earlier iteration
+run_case deny 1 Bash "$F" "$(sh_ "for i in 1 2; do if [ \$i = 1 ]; then cd $R; else git commit -m x; fi; done")"
+# many conditional cds must not push a real directory out of the set
+C4='if a; then cd a; fi; if a; then cd b; fi; if a; then cd c; fi; if a; then cd d; fi;'
+run_case deny 1 Bash "$F" "$(sh_ "$C4 if a; then :; else cd $R; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "$C4 if a; then cd e; fi; if a; then cd f; fi; git commit -m x")"
+# a guard that exits leaves only the directory it guards
+run_case allow "" Bash "$R" "$(sh_ "if ! cd $WT; then echo fail; exit 1; fi; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else exit 1; fi; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "if cd $WT; then :; else echo fail; exit 1; fi; git commit -m x")"
+run_case allow "" Bash "$R" "$(sh_ "if cd $WT
+then git commit -m x
+fi")"
+# ... but only where the exit certainly ends the branch
+run_case deny 1 Bash "$R" "$(sh_ "if a; then b || exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else b || exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else b ||
+exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else b || { c; exit 1; }; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else (exit 1); fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else env exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if [ -d $WT ]; then cd $WT; else return 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then exit 1; fi; git commit -m x")"
+run_case deny 1 Bash "$R" "$(sh_ "if ! cd $WT; then git commit -m x; fi")"
+run_case deny 1 Bash "$R" "$(sh_ "if cd $WT && a; then :; else git commit -m x; fi")"
+run_case deny 1 Bash "$F" "$(sh_ "if cd $R && a; then :; else git commit -m x; fi")"
+run_case deny 1 Bash "$F" "$(sh_ "case x in a) cd $R;; b) exit 1;; esac; git commit -m x")"
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then :; else exit 1; fi > raw/a.md')"
+run_case deny 4 Bash "$V" "$(sh_ 'if ! cd /tmp; then exit 1; fi > raw/a.md')"
+# a keyword may follow fi, done or esac directly
+run_case deny 3 Bash "$WT" "$(sh_ 'if false; then if true; then :; fi else git add -A; fi')"
+run_case deny 3 Bash "$WT" "$(sh_ 'if while false; do :; done then git add -A; fi')"
+run_case deny 1 Bash "$R" "$(sh_ 'if false; then cd /tmp; if true; then :; fi fi; git commit -m x')"
+run_case deny 3 Bash "$WT" "$(sh_ "zsh -Oc 'git add -A'")"
+run_case deny 3 Bash "$WT" "$(sh_ "zsh -O -c 'git add -A'")"
+run_case deny 3 Bash "$WT" "$(sh_ "bash <<'A'
+exec <<'B'
+git add -A
+B
+A")"
+run_case allow "" Bash "$WT" "$(sh_ "bash -c 'exec 2>&1; cat' <<'A'
+git add -A
+A")"
+# a case pattern or array element that looks like a keyword does not close a block
+CD='if a; then
+case $s in
+  open) : ;;
+  done) : ;;
+esac'
+run_case deny 1 Bash "$R" "$(sh_ "$CD
+exit 0
+fi
+git commit -m x")"
+run_case deny 3 Bash "$F" "$(sh_ "$CD
+exit 0
+fi
+git add -A")"
+run_case deny 1 Bash "$R" "$(sh_ 'if a; then s=(done todo); exit 1; fi; git commit -m x')"
+run_case deny 1 Bash "$F" "$(sh_ "if true; then
+cd $R
+$CD
+exit 1
+fi
+git commit -m x
+fi")"
+run_case deny 1 Bash "$F" "$(sh_ "if true; then
+cd $R
+$CD
+:
+else
+git commit -m x
+fi
+fi")"
+run_case deny 1 Bash "$R" "$(sh_ "$CD
+:
+elif cd $F; then :; fi
+cd $R
+if b; then git commit -m x; fi")"
+run_case deny 1 Bash "$R" "$(sh_ "if a; then
+case \$s in
+  if) : ;;
+  fi) : ;;
+esac
+cd /tmp
+fi
+git commit -m x")"
+# redirections on the line of a keyword
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then exit 0; else echo hi > raw/a.md; fi')"
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then exit 0
+elif echo hi > raw/a.md; then :; fi')"
+run_case deny 4 Bash "$V" "$(sh_ 'if ! cd /tmp; then echo x > raw/a.md; fi')"
+run_case deny 4 Bash "$V" "$(sh_ 'if a; then cd /tmp; if b; then :; fi fi > raw/a.md')"
+# the limit on nested shells covers only text inherited from an outer command
+run_case deny 3 Bash "$WT" "$(sh_ "$(i=0; while [ $i -lt 520 ]; do echo 'eval :'; i=$((i+1)); done)
+bash -c 'git add -A'")"
+# nested shells after conditional cds are read once, not once per directory
+t0=$(date +%s)
+run_case deny 3 Bash "$WT" "$(sh_ "$C4 bash -c \"$C4 bash -c '$C4 eval \\\"$C4 git add -A\\\"'\"")"
+check "nested shells after conditional cds stay fast" [ $(( $(date +%s) - t0 )) -lt 5 ]
+
+echo "== rule 5: discarding files that are committed as they stand"
+# $L is a checkout whose edits were committed on branch `work` in a worktree; the copies are left in $L
+L=$T/left LW=$T/left-wt
+q git init -b main "$L"
+mkdir "$L/dir" "$L/one"
+for f in a.txt b.txt c.txt "sp ace.txt" run.sh dir/d.txt dir/e.txt one/only.txt; do echo old > "$L/$f"; done
+q git -C "$L" add a.txt b.txt c.txt "sp ace.txt" run.sh dir one
+q git -C "$L" commit -m init
+q git -C "$L" worktree add -b work "$LW"
+left_edit() { for f in a.txt b.txt "sp ace.txt" run.sh dir/d.txt one/only.txt; do echo "new $f" > "$1/$f"; done; }
+left_edit "$L"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- a.txt')"   # not committed anywhere yet
+left_edit "$LW"
+q git -C "$LW" commit -am 'the work'
+echo "someone else's" > "$L/c.txt"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -q -- a.txt b.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git restore a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git restore -- a.txt b.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git restore --staged --worktree a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git restore -SW a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- "sp ace.txt"')"
+run_case allow "" Bash "$L" "$(sh_ "git restore 'sp ace.txt' a.txt")"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- sp\ ace.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- sp ace.txt')"
+run_case allow "" Bash "$L/dir" "$(sh_ 'git checkout -- d.txt ../a.txt')"
+run_case allow "" Bash / "$(sh_ "git -C $L checkout -- dir/d.txt")"
+run_case allow "" Bash / "$(sh_ "git -C $L/dir checkout -- d.txt")"
+run_case allow "" Bash / "$(sh_ "git -C $L checkout -- $L/a.txt")"
+run_case allow "" Bash / "$(sh_ "cd $L && git checkout -- a.txt && rm b.txt && git merge --ff-only work")"
+run_case allow "" Bash "$L" "$(jq -nc '{command:["bash","-lc","git checkout -- a.txt"]}')"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- b.txt; git checkout -- a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- dir/e.txt')"   # unchanged itself: nothing to lose
+# decided per file: one that is not committed as it stands refuses the lot
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- c.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- a.txt c.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore c.txt a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- a.txt; git checkout -- c.txt')"
+# folders, patterns and whatever else is not one plain file
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- .')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout .')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore .')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- one')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- one/')"
+run_case deny 5 Bash "$L" "$(sh_ "git checkout -- 'a*'")"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- [a].txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- ?.txt')"
+run_case deny 5 Bash "$L" "$(sh_ "git checkout -- ':(icase)A.TXT'")"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- :/a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- {a,b}.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- $F')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- $(cat list)')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- a.txt nonexistent.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- ""')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore')"
+echo untracked > "$L/new.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- new.txt')"
+rm "$L/new.txt"
+# other forms stay refused
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout work -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -f -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -f')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore --source=work a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore -s work a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore --pathspec-from-file=list a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore --recurse-submodules a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git reset --hard')"
+# the same content elsewhere does not count: another path, a stash, a detached commit, only the object
+cp "$L/a.txt" "$L/dir/e.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- dir/e.txt')"
+echo stashed > "$L/dir/e.txt"
+q git -C "$L" stash push -- dir/e.txt
+echo stashed > "$L/dir/e.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- dir/e.txt')"
+q git -C "$L" stash drop
+q git -C "$LW" switch --detach
+echo detached > "$LW/dir/e.txt"; q git -C "$LW" commit -am detached
+echo detached > "$L/dir/e.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- dir/e.txt')"
+q git -C "$LW" switch work
+echo loose > "$L/dir/e.txt"; q git -C "$L" hash-object -w dir/e.txt
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- dir/e.txt')"
+echo old > "$L/dir/e.txt"
+# an older commit of the branch counts, also from a merged branch
+echo newer > "$LW/a.txt"; q git -C "$LW" commit -am newer
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- a.txt')"
+# staged content has to be committed too
+echo staged > "$L/a.txt"; q git -C "$L" add a.txt; echo "new a.txt" > "$L/a.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore -SW a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- b.txt')"
+q git -C "$L" add a.txt
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- a.txt')"
+run_case allow "" Bash "$L" "$(sh_ 'git restore -SW a.txt')"
+echo "not committed" > "$L/a.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- a.txt')"
+run_case deny 5 Bash "$L" "$(sh_ 'git restore --staged --worktree a.txt')"
+echo "new a.txt" > "$L/a.txt"; q git -C "$L" reset -- a.txt
+# a file mode is content as well; a deleted file or a symlink is not judged
+chmod +x "$L/run.sh"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- run.sh')"
+chmod -x "$L/run.sh"
+run_case allow "" Bash "$L" "$(sh_ 'git checkout -- run.sh')"
+rm "$L/b.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- b.txt')"
+ln -s a.txt "$L/b.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- b.txt')"
+rm "$L/b.txt"; echo "new b.txt" > "$L/b.txt"
+# bytes that a clean filter drops are not in the commit
+printf 'a.txt text\n' > "$L/.git/info/attributes"; printf 'new a.txt\r\n' > "$L/a.txt"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- a.txt')"
+rm "$L/.git/info/attributes"; echo "new a.txt" > "$L/a.txt"
+# a symlink in place of the folder a file is in is an uncommitted change as well
+mv "$L/dir" "$T/moved"; ln -s "$T/moved" "$L/dir"
+run_case deny 5 Bash "$L" "$(sh_ 'git checkout -- dir/d.txt')"
+rm "$L/dir"; mv "$T/moved" "$L/dir"
+# what is checked must be what git finds, so only a few simple commands may come before and after it.
+# $LC has a.txt not committed; in $L it is
+LC=$T/left-clone; q git clone "$L" "$LC"; echo lost > "$LC/a.txt"
+ok_() { run_case allow "" Bash "$LC" "$(sh_ "$1")"; }
+no_() { run_case deny 5 Bash "$LC" "$(sh_ "$1")"; }
+ok_ "cd $L && git checkout -- a.txt"
+ok_ "cd $L; git checkout -- a.txt"
+ok_ "cd $L
+git checkout -- a.txt"
+ok_ "cd $T && cd left && git status | head -3; git checkout -- a.txt 2>&1 | tail -1"
+ok_ "git status; cd $L && git checkout -- a.txt"
+ok_ "cd ../left && git checkout -- a.txt"
+ok_ "cd $L && git diff --quiet work~1 -- a.txt && cmp a.txt b.txt 2>/dev/null; echo same && git checkout -- a.txt"
+ok_ "cd $L && git checkout -- a.txt && rm new.txt && git merge --ff-only work && git status --short && git log --oneline -2"
+no_ "false && cd $L; git checkout -- a.txt"
+no_ "true || cd $L; git checkout -- a.txt"
+no_ "cd $L || cd $LC; git checkout -- a.txt"
+no_ "false && { cd $L; }; git checkout -- a.txt"
+no_ "cd $L | cat; git checkout -- a.txt"
+no_ "true | cd $L; git checkout -- a.txt"
+no_ "echo y | { cd $L; cat; }; git checkout -- a.txt"
+no_ "cd $L & git checkout -- a.txt"
+no_ "cd $L && git status & git checkout -- a.txt"
+no_ "cd $L && tail -n 1 a.txt &
+git checkout -- a.txt"
+no_ "{ cd $L && git status; } 2>&1 | tail -3; git checkout -- a.txt"
+no_ "{ cd $L; } >/dev/null & git checkout -- a.txt"
+no_ "X=\$(git rev-parse -q --verify nope) && cd $L; git checkout -- a.txt"
+no_ "false && M=$L; cd \"\$M\" && git checkout -- a.txt; git checkout -- a.txt"
+no_ "if true; then cd $L; else cd $L/dir; fi | cat; git checkout -- a.txt"
+no_ "if cd $L; then ls; else exit; fi & git checkout -- a.txt"
+no_ "cd nope; cd $L; git checkout -- a.txt"
+no_ "cd $L < nofile; git checkout -- a.txt"
+no_ "coproc cd $L; git checkout -- a.txt"
+no_ "set -P; cd $L; git checkout -- a.txt"
+no_ "cd $L extra; git checkout -- a.txt"
+no_ "cd $L; cd -; git checkout -- a.txt"
+no_ "M='\$HOME'; cd $L && git checkout -- a.txt"
+HOME=$T no_ 'cd "~/left"; git checkout -- a.txt'
+HOME=$T ok_ 'cd ~/left; git checkout -- a.txt'
+CDPATH=$T/deep no_ 'cd ../left; git checkout -- a.txt'
+no_ "BASH_ENV=$T/x bash -c 'git checkout -- a.txt'"
+ok_() { run_case allow "" Bash "$L" "$(sh_ "$1")"; }
+no_() { run_case deny 5 Bash "$L" "$(sh_ "$1")"; }
+no_ 'echo x > a.txt; git checkout -- a.txt'
+no_ 'mv notes.txt a.txt && git checkout -- a.txt'
+no_ 'make; git checkout -- a.txt'
+no_ './cat && git checkout -- a.txt'
+no_ 'script/test && git checkout -- a.txt'
+no_ './git checkout -- a.txt'
+no_ 'rm a.txt; git checkout -- a.txt'
+no_ 'git branch -d work; git checkout -- a.txt'
+no_ 'git checkout -- a.txt && git branch -f work main'
+no_ 'git checkout -- a.txt && git merge --abort'
+no_ 'git merge --ff-only work; git checkout -- a.txt'
+no_ 'git stash pop && git checkout -- a.txt'
+no_ 'git diff --output=a.txt; git checkout -- a.txt'
+no_ 'git checkout -- a.txt | echo x > a.txt'
+no_ 'git checkout -- a.txt && git -C "$(pwd)" reset --hard'
+no_ 'M=$(git rev-parse --show-toplevel); git checkout -- a.txt; git -C "$M" checkout -- c.txt'
+no_ 'git checkout -- a.txt; git -C "$M" checkout -- c.txt'
+no_ 'git checkout -- a.txt(|.bak)'
+no_ 'for i in 1 2; do git checkout -- a.txt; echo x > a.txt; done'
+no_ 'echo() { git checkout -- a.txt; }; cp x a.txt; echo'
+no_ 'bash fill.sh; git checkout -- a.txt'
+no_ 'cat <<EOF
+$(mv notes.txt a.txt)
+EOF
+git checkout -- a.txt'
+no_ 'echo "${X:-$(mv notes.txt a.txt)}"; git checkout -- a.txt'
+no_ 'echo $(( $(mv notes.txt a.txt) )); git checkout -- a.txt'
+no_ "HOME=$T; git checkout -- a.txt"
+no_ "git --work-tree=$T/x checkout -- a.txt"
+no_ "git -c core.worktree=$T/x checkout -- a.txt"
+no_ "GIT_INDEX_FILE=$T/x git checkout -- a.txt"
+no_ "export GIT_INDEX_FILE=$T/x; git checkout -- a.txt"
+no_ "env -C $T/x git checkout -- a.txt"
+# a $ in double quotes is the outer shell's, so the inner one gets another script than it reads
+ok_ "bash -c 'F=a.txt; git checkout -- \"\$F\"'"
+ok_ 'bash -c "F=a.txt; git checkout -- \$F"'
+no_ 'bash -c "F=a.txt; git checkout -- ./$F"'
+no_ 'bash -c "D=dir/; git restore ${D}d.txt"'
+no_ "bash -c 'F=a.txt; git checkout -- ./'\$F"
+run_case allow "" Bash "$L" "$(jq -nc '{command:["bash","-lc","F=a.txt; git checkout -- \"$F\""]}')"
+# quotes decide what is a file descriptor and what an assignment
+ok_ 'git checkout -- a.txt 2>/dev/null'
+no_ 'git checkout -- a.txt "2">/dev/null'
+no_ 'git checkout -- a.txt \2>/dev/null'
+no_ 'git checkout -- a.txt ""2>/dev/null'
+no_ 'F=c.txt; "F=a.txt"; git restore "$F"'
+no_ 'F=c.txt; F\=a.txt; git restore "$F"'
+no_ 'F=c.txt; F"=a.txt"; git restore "$F"'
+no_ 'GROUPS=a.txt; git restore $GROUPS'   # the shell keeps its own value
+# git -C follows symlinks before .., so a path that is not what it reads like is not judged
+mkdir -p "$T/deep/er"; q git clone "$L" "$T/deep/left"; echo lost > "$T/deep/left/a.txt"; ln -s "$T/deep/er" "$T/ln"
+run_case deny 5 Bash / "$(sh_ "git -C $T/ln/../left checkout -- a.txt")"
+run_case allow "" Bash "$T" "$(sh_ "git -C deep/../left checkout -- a.txt")"
+# the refusal says what would do
+msg=$(jq -nc --arg c "$L" '{session_id:"test",tool_name:"Bash",cwd:$c,tool_input:{command:"git checkout -- a.txt c.txt"}}' | "$SH" "$HOOK")
+case $msg in *"c.txt is not committed"*"as a command of its own"*) ok=1 ;; *) ok=0 ;; esac
+check "the refusal names the file and the form that is allowed" [ $ok = 1 ]
+
+echo "== rule 5: a folder in a variable"
+# $L has edits that are committed (a.txt) and not (c.txt); $F is clean
+run_case deny 5 Bash / "$(sh_ "M=$L; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$L; git -C \$M reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$L; git -C \"\${M}\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$L && cd \"\$M\" && git reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$L
+cd \"\$M\"
+git reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=\"$L\"; git -C \"\$M\" checkout -- c.txt")"
+run_case deny 5 Bash / "$(sh_ "M='$L'; git -C \"\$M\" restore a.txt c.txt")"
+run_case allow "" Bash / "$(sh_ "M=$L; git -C \"\$M\" checkout -- a.txt && rm \"\$M/new\" && git -C \"\$M\" merge --ff-only work")"
+run_case allow "" Bash / "$(sh_ "M=$L; git -C \"\$M\" checkout -- \"\$M/a.txt\"")"
+run_case allow "" Bash / "$(sh_ "M=$L; W=$LW && cd \$W && cmp a.txt \$M/a.txt; git -C \$M checkout -- a.txt && rm \$M/new")"
+run_case deny 5 Bash / "$(sh_ "M=$L; git -C \"\$M\" checkout -- \"\$M/c.txt\"")"
+run_case deny 5 Bash / "$(sh_ "M=$L; echo x > \"\$M/a.txt\"; git -C \"\$M\" checkout -- a.txt")"
+run_case deny 5 Bash / "$(sh_ "B=$T; M=\$B/left; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "B=$T; git -C \"\$B/left\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "B=$T M=\$B/left; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash "$T" "$(sh_ 'M=left; git -C "$M" reset --hard')"
+run_case deny 5 Bash / "$(sh_ "export M=$L; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$L; bash -c \"cd \$M && git reset --hard\"")"
+run_case deny 5 Bash / "$(sh_ "M=$L; (cd \"\$M\" && git reset --hard)")"
+run_case deny 5 Bash / "$(sh_ "M=$L; git -C \"\$M\" clean -fd")"
+run_case deny 5 Bash / "$(sh_ "M=$L; git -C \"\$M\" push --force origin main")"
+run_case deny 5 Bash / "$(sh_ "M=$L; git -C \"\$M\" stash clear")"
+HOME=$T run_case deny 5 Bash / "$(sh_ 'M=~/left; git -C "$M" reset --hard')"
+HOME=$T run_case deny 5 Bash / "$(sh_ 'M=$HOME/left; cd "$M" && git reset --hard')"
+HOME=$T run_case deny 5 Bash / "$(sh_ 'M="${HOME}/left" && git -C $M reset --hard')"
+HOME=$T run_case allow "" Bash / "$(sh_ 'M=~/left; git -C "$M" checkout -- a.txt')"
+HOME=$T/del run_case deny 5 Bash / "$(sh_ "HOME=$T; M=\$HOME/left; git -C \"\$M\" reset --hard")"
+# spaces and quotes in the folder
+q git clone "$L" "$T/le ft's"; echo lost > "$T/le ft's/a.txt"
+run_case deny 5 Bash / "$(sh_ "M=\"$T/le ft's\"; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=\"$T/le ft's\" && cd \"\$M\" && git checkout -- a.txt")"
+echo "new a.txt" > "$T/le ft's/a.txt"; q git -C "$T/le ft's" branch work origin/work
+run_case allow "" Bash / "$(sh_ "M=\"$T/le ft's\"; git -C \"\$M\" checkout -- a.txt")"
+run_case deny 5 Bash / "$(sh_ "M=\"$T/le ft's\"; git -C \$M checkout -- a.txt")"
+# the last assignment counts
+run_case deny 5 Bash / "$(sh_ "M=$F; M=$L; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; M=$F; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$F; git -C \"\$M\" status; M=$L; git -C \"\$M\" reset --hard; M=$F")"
+run_case deny 5 Bash / "$(sh_ "M=$L; (M=$F); git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$L; M=$F git status; git -C \"\$M\" reset --hard")"
+# not resolved, so allowed as before: no literal value, or not certainly this one
+run_case allow "" Bash / "$(sh_ 'git -C "$M" reset --hard')"
+run_case allow "" Bash / "$(sh_ "git -C \"\$M\" reset --hard; M=$L")"
+run_case allow "" Bash / "$(sh_ "M=$L; M=\$(pwd); git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; read -r M; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; for M in $F; do git -C \"\$M\" reset --hard; done")"
+run_case allow "" Bash / "$(sh_ "M=$L; if a; then M=$F; fi; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "a && M=$F || M=$L; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; M+=-wt; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; unset M; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "MM=$L; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; git -C \"\${M%/*}/free\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; echo \"git -C \$M reset --hard\"")"
+run_case allow "" Bash / "$(sh_ "M=$L; bash -c 'M=$F; git -C \"\$M\" reset --hard'")"
+run_case allow "" Bash / "$(sh_ "M=$L; M=$F bash -c 'git -C \"\$M\" reset --hard'")"
+run_case allow "" Bash / "$(sh_ "M=$L; M=$F bash <<'E'
+git -C \"\$M\" reset --hard
+E")"
+run_case allow "" Bash / "$(sh_ "M=$L; . ./env.sh; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "M=$L; M[0]=$F; git -C \"\$M\" reset --hard")"
+run_case allow "" Bash / "$(sh_ "cd $F; D=$L; cd \"\$D\"; cd -; git reset --hard")"
+run_case allow "" Bash / "$(sh_ "cd $F; D=$L; pushd \"\$D\"; popd; git reset --hard")"
+# long text with a $ is read quickly
+long=$(printf '%060000d' 0); t0=$(date +%s)
+run_case allow "" Bash / "$(sh_ "X=1; git -C $F commit -m '$long costs \$5' --dry-run")"
+check "long text stays fast" [ $(( $(date +%s) - t0 )) -lt 3 ]
+# harmless commands there stay allowed, and the other rules do not resolve variables
+run_case allow "" Bash / "$(sh_ "M=$L; git -C \"\$M\" status && git -C \"\$M\" merge --ff-only work")"
+run_case allow "" Bash / "$(sh_ "M=$L; cd \"\$M\" && git restore --staged a.txt")"
+run_case allow "" Bash / "$(sh_ "M=$R; git -C \"\$M\" commit -m x")"
+run_case allow "" Bash / "$(sh_ "M=$V; echo x > \"\$M/raw/a.md\"")"
+# resolving never hides what is refused without it
+run_case deny 5 Bash "$L" "$(sh_ "M=$F; git reset --hard")"
+run_case deny 5 Bash "$L" "$(sh_ 'F=c.txt; git checkout -- "$F"')"
+run_case allow "" Bash "$L" "$(sh_ 'F=a.txt; git checkout -- "$F"')"
+run_case deny 1 Bash "$R" "$(sh_ "M=$F; git commit -m x; git -C \"\$M\" status")"
+
+# with GH_REPO, which the merge check of rule 1 follows: neither loses track of the other
+run_case deny 5 Bash / "$(sh_ "M=$L; GH_REPO=bob/x gh pr view 1; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "M=$L; GH_REPO=bob/x bash -c 'gh pr view 1'; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "GH_REPO=bob/x M=$L; git -C \"\$M\" reset --hard")"
+run_case deny 5 Bash / "$(sh_ "export GH_REPO=bob/x M=$L; git -C \"\$M\" reset --hard")"
+run_case deny 1 Bash / "$(sh_ "M=$F; GH_REPO=alice/other; export GH_REPO; git -C \"\$M\" status; gh pr merge 1")"
+run_case deny 1 Bash / "$(sh_ "M=$F; GH_REPO=alice/other bash -c 'gh pr merge 1'; git -C \"\$M\" status")"
+run_case allow "" Bash / "$(sh_ "M=$F; git -C \"\$M\" status; GH_REPO=bob/x gh pr merge 1")"
+# rule 1 does not read variables, so a merge into a repository in one is refused, even where it is another
+run_case deny 1 Bash / "$(sh_ 'R=alice/other; gh pr merge 1 -R "$R"')"
+run_case deny 1 Bash / "$(sh_ 'R=bob/x; gh api -X PUT "repos/$R/pulls/1/merge"')"
 
 echo "== robustness"
 raw_case "empty stdin" ''
