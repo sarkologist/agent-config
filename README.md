@@ -34,7 +34,8 @@ under, the rules they share, and the checks that keep the setup honest.
   adds what no agent reports (the user interrupting, rejecting a tool call or correcting it; runs of
   failed tool calls); a weekly task resumes a fork of each session that logged or showed something,
   asks it what happened and what would have helped, and opens a pull request with the changes it
-  supports. See `feedback/`.
+  supports. Each digest opens with counts by week (hook refusals, interrupts and rejected tool calls
+  per 10 sessions, and corrections apart), so whether the changes help shows as a trend. See `feedback/`.
 - **`evals/`** measures whether a change to the rules or hooks changes what agents do: small tasks in
   throwaway repositories, run headless under different versions of this config and judged by a script.
   See `evals/README.md`.
@@ -78,7 +79,8 @@ each logged session once, through `claude -p --resume <id> --fork-session --no-s
 MCP servers, and it leaves the original untouched and writes no new transcript. `interview.sh scan` reads
 each transcript changed in the past week once (it records how far it read) and logs its findings as
 `signal` entries; the weekly task reads what the user typed and flags the sessions where they corrected
-the agent (`interview.sh flag`). `interview-prompt.md` holds the questions, `weekly.md` the task's
+the agent (`interview.sh flag`). The scan also keeps weekly counts per session, which
+`interview.sh outcomes` prints with the log's refusals and corrections. `interview-prompt.md` holds the questions, `weekly.md` the task's
 steps. Its state (who was interviewed, the answers, the digests) lives in
 `~/.claude/state/agent-feedback/`. Cloud and Codex sessions have no transcript here, so their entries
 reach the digest uninterviewed; a cloud session cannot write the log at all and reports in its final

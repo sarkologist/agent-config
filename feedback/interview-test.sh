@@ -336,7 +336,63 @@ printf '%s\n' '{"type":"user","timestamp":"'"$(jq -n -r 'now - 12 * 86400 | toda
 check "after a missed scan, a transcript last changed before the window is read back to the last scan" grep -qx -- '- from before a missed scan' "$(scan)"
 check "a complete scan records when it started" sh -c "[ \$(cat '$T/state/last-scan') -gt \$(jq -n 'now - 3600 | floor') ]"
 check "a session id with a space is never used" sh -c "! '$SH' '$IV' run --dry-run --max 50 | grep -q 'would interview abc'"
-check "no scan leaves pending files behind" sh -c "! ls '$T'/state/scans/*.signals '$T'/state/scans/*.scanned '$T'/state/scans/*.part >/dev/null 2>&1"
+check "no scan leaves pending files behind" sh -c "! ls '$T'/state/scans/*.signals '$T'/state/scans/*.scanned '$T'/state/scans/*.outcomes '$T'/state/scans/*.part '$T'/state/outcomes.part >/dev/null 2>&1"
+
+echo "== outcomes"
+# a fresh state and projects folder: one transcript over two weeks, log entries in both
+O=$T/out; mkdir -p "$O/projects/-p"
+OV="AGENT_FEEDBACK_STATE=$O/state AGENT_FEEDBACK_LOG=$O/log.jsonl CLAUDE_PROJECTS=$O/projects"
+ov() { env AGENT_FEEDBACK_STATE="$O/state" AGENT_FEEDBACK_LOG="$O/log.jsonl" CLAUDE_PROJECTS="$O/projects" "$SH" "$IV" "$@" 2>&1; }
+ts() { jq -n -r --argjson d "$1" 'now - $d * 86400 | floor | todate'; }
+monday() { jq -n -r --argjson d "$1" 'now - $d * 86400 | floor | (. / 86400 | floor) as $x | ($x - (($x + 3) % 7)) * 86400 | strftime("%Y-%m-%d")'; }
+W1=$(monday 7); W0=$(monday 0)
+err='"message":{"content":[{"type":"tool_result","is_error":true,"content":"e"}]}}'
+{ echo '{"type":"user","timestamp":"'"$(ts 7)"'","message":{"content":"first ask"}}'
+  echo '{"type":"user","timestamp":"'"$(ts 7)"'","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}'
+  echo '{"type":"user","timestamp":"'"$(ts 7)"'","message":{"content":"not that"}}'
+  echo '{"type":"user","timestamp":"'"$(ts 0)"'","message":{"content":"next ask"}}'
+  echo '{"type":"user","timestamp":"'"$(ts 0)"'","message":{"content":[{"type":"tool_result","is_error":true,"content":"The user doesn'"'"'t want to proceed with this tool use. The tool use was rejected."}]}}'
+  for i in 1 2 3 4 5 6; do echo '{"type":"user","timestamp":"'"$(ts 0)"'",'"$err"; done
+} > "$O/projects/-p/o1.jsonl"
+echo '{"type":"user","timestamp":"'"$(ts 7)"'","message":{"content":"only last week"}}' > "$O/projects/-p/o2.jsonl"
+hours_ago 2 "$O/projects/-p/o1.jsonl" "$O/projects/-p/o2.jsonl"
+# refusals in o1 (a session with a transcript here) and one with no session (as from Codex);
+# a correction flagged this week for o2, which was last active last week
+{ for d in 7 7 0; do echo '{"ts":"'"$(ts $d)"'","kind":"denial","subject":"git-policy rule 5 (destructive)","session":"o1"}'; done
+  echo '{"ts":"'"$(ts 0)"'","kind":"denial","subject":"checkout-lease"}'
+  echo '{"ts":"'"$(ts 0)"'","kind":"denial","subject":"git-policy rule 3 (blanket-staging)","session":"o2"}'   # o2 typed nothing this week
+  echo '{"ts":"'"$(ts 0)"'","kind":"signal","subject":"user correction","note":"x","session":"o2"}'
+  echo '{"ts":"'"$(ts 0)"'","kind":"signal","subject":"interrupted by the user","note":"x"}'
+  echo '{"ts":"'"$(ts 7)"'","kind":"harness","subject":"h","note":"x"}'
+  echo 'not json'
+} > "$O/log.jsonl"
+ov scan --days 15 >/dev/null
+check "a scan keeps per-week counts by session" \
+  [ "$(sort "$O/state/outcomes" | tr '\t' ' ')" = "$(printf '%s o1 2 1 0 0\n%s o1 1 0 1 1\n%s o2 1 0 0 0' "$W1" "$W0" "$W1" | sort)" ]
+out=$(ov outcomes --weeks 4)
+check "the table has a row per week, oldest first, the current one marked" \
+  sh -c "echo \"\$1\" | grep -c '^| [0-9]' | grep -qx 4 && echo \"\$1\" | grep '^| [0-9]' | tail -n 1 | grep -q '(so far)'" _ "$out"
+check "a week's row: sessions, refusals, interrupts, rejections, friction per 10, a correction in its session's week, runs, reports" \
+  has <(echo "$out") "| $W1 | 2 | 2 | 1 | 0 | 15 | 1 | 0 | 0 | 1 |"
+check "the current week: scan signals not counted twice; refusals outside the week's sessions are apart, out of friction" \
+  has <(echo "$out") "| $W0 (so far) | 1 | 1 | 0 | 1 | 20 | 0 | 1 | 2 | 0 |"
+check "a week before counts were complete shows ?" has <(echo "$out") "| $(monday 21) | ? | ? | ? | ? | - | 0 | ? | 0 | 0 |"
+check "a fresh state counts from the first Monday after the first scan's cutoff" [ "$(cat "$O/state/outcomes-since")" = "$(jq -n -r 'now - 15 * 86400 | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')" ]
+check "refusals by subject, per week" sh -c "echo \"\$1\" | grep -qF '| git-policy rule 5 (destructive) | 0 | 0 | 2 | 1 |' && echo \"\$1\" | grep -qF '| checkout-lease | 0 | 0 | 0 | 1 |'" _ "$out"
+sort "$O/state/outcomes" > "$O/before"; rm "$O/state/outcomes" "$O/state/outcomes-since"
+ov outcomes > "$O/early"   # run before the next scan: must not stop that scan from rebuilding
+check "with no start date, every week shows ?" sh -c "! grep '^| [0-9]' '$O/early' | grep -qv '| ? |'"
+printf 'gone\t5\n' >> "$O/state/scanned"   # read once, transcript since deleted
+ov scan >/dev/null
+check "with no start date, a scan first rebuilds the counts from the lines earlier scans read" \
+  sh -c "sort '$O/state/outcomes' | cmp -s '$O/before' - && [ -s '$O/state/outcomes-since' ]"
+rm "$O/state/outcomes" "$O/state/outcomes-since"; ls "$O"/state/scans/*.md | xargs rm -f
+touch "$O/state/scans/$(jq -n -r 'now - 3 * 86400 | strftime("%Y-%m-%d-%H%M%S")').md"   # the first scan, named the older way
+ov scan >/dev/null
+check "counts are complete from the first Monday after the first scan's file less --days" [ "$(cat "$O/state/outcomes-since")" = "$(jq -n -r 'now - 11 * 86400 | floor | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')" ]
+check "--weeks must be a number above 0" sh -c "! env $OV '$SH' '$IV' outcomes --weeks x 2>/dev/null && ! env $OV '$SH' '$IV' outcomes --weeks 0 2>/dev/null"
+rm -rf "$O/state"; mkdir -p "$O/state"
+check "outcomes with nothing kept and an empty log still prints a table" sh -c "env $OV AGENT_FEEDBACK_LOG='$O/none.jsonl' '$SH' '$IV' outcomes | grep -q '^| Week'"
 
 echo "== $PASS passed, $FAIL failed"
 rm -rf "$T"
