@@ -32,7 +32,8 @@
 #       Prints a table, one row per week for the last N weeks (default 8): sessions where the user typed
 #       something, hook refusals in those sessions, interrupts, rejected tool calls, friction (those
 #       three) per 10 sessions, corrections flagged (in the corrected session's last week), runs of
-#       failed tool calls, refusals in other sessions (Codex, cloud, not yet scanned) and entries
+#       failed tool calls, refusals in sessions not counted that week (Codex, cloud, not yet scanned,
+#       or none typed) and entries
 #       agents logged; then hook refusals by subject for the last 4 of those weeks.
 #   interview.sh flag <session> "<what the user corrected>"
 #       Logs a "user correction" signal for that session, so the next run interviews it.
@@ -361,7 +362,6 @@ def rate($a; $b): if $b > 0 then ($a * 100 / $b | round) / 10 | tostring else "-
   | {w: .[0], s: .[1], says: (.[2] | num), ints: (.[3] | num), rejs: (.[4] | num), runs: (.[5] | num)}]) as $r
 | ($log | map(. + {w: (.ts? // "" | strings | try (sub("\\.[0-9]+"; "") | fromdateiso8601 | monday) catch null)})) as $l
 | (if $since != "" then $since else null end) as $first
-| ($r | map(.s) | unique) as $local
 | ($r | map(select(.says > 0)) | group_by(.s) | map({key: .[0].s, value: (map(.w) | unique)}) | from_entries) as $active
 | ($l | map(if .kind == "signal" and .subject == "user correction" and (($active[.session? // ""] // []) | length) > 0
             then .w as $fw | .w = ((($active[.session] | map(select(. <= $fw))) | last) // $fw) else . end)) as $l
@@ -369,8 +369,8 @@ def rate($a; $b): if $b > 0 then ($a * 100 / $b | round) / 10 | tostring else "-
 | [range($n - 1; -1; -1) as $k | ($now - $k * 604800) | monday] as $weeks
 | def row($w):
     ($r | map(select(.w == $w))) as $rw | ($l | map(select(.w == $w))) as $lw
-    | ($rw | map(select(.says > 0) | .s) | unique | length) as $sess
-    | ($lw | map(select(.kind == "denial" and ((.session? // "") | IN($local[])))) | length) as $ref
+    | ($rw | map(select(.says > 0) | .s) | unique) as $in | ($in | length) as $sess
+    | ($lw | map(select(.kind == "denial" and ((.session? // "") | IN($in[])))) | length) as $ref
     | ($lw | map(select(.kind == "denial")) | length - $ref) as $oref
     | ($rw | map(.ints) | add // 0) as $int | ($rw | map(.rejs) | add // 0) as $rej
     | ($lw | map(select(.kind == "signal" and .subject == "user correction")) | length) as $cor
@@ -382,7 +382,8 @@ def rate($a; $b): if $b > 0 then ($a * 100 / $b | round) / 10 | tostring else "-
 "# Outcomes by week",
 "",
 "Weeks start on Monday (UTC). Sessions: Claude Code sessions here where the user typed something. Refusals:",
-"hook refusals in those sessions; other refusals are Codex, cloud and not yet scanned sessions. Friction:",
+"hook refusals in those sessions; other refusals are in sessions not counted that week (Codex, cloud, not yet",
+"scanned, or no message typed that week). Friction:",
 "refusals, interrupts and rejected calls per 10 sessions. Corrections: flagged by the weekly run (at most 5),",
 "in the corrected session's last week. ? before \($first // "a scan records when counts began"), when counts began.",
 "",

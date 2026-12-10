@@ -360,6 +360,7 @@ hours_ago 2 "$O/projects/-p/o1.jsonl" "$O/projects/-p/o2.jsonl"
 # a correction flagged this week for o2, which was last active last week
 { for d in 7 7 0; do echo '{"ts":"'"$(ts $d)"'","kind":"denial","subject":"git-policy rule 5 (destructive)","session":"o1"}'; done
   echo '{"ts":"'"$(ts 0)"'","kind":"denial","subject":"checkout-lease"}'
+  echo '{"ts":"'"$(ts 0)"'","kind":"denial","subject":"git-policy rule 3 (blanket-staging)","session":"o2"}'   # o2 typed nothing this week
   echo '{"ts":"'"$(ts 0)"'","kind":"signal","subject":"user correction","note":"x","session":"o2"}'
   echo '{"ts":"'"$(ts 0)"'","kind":"signal","subject":"interrupted by the user","note":"x"}'
   echo '{"ts":"'"$(ts 7)"'","kind":"harness","subject":"h","note":"x"}'
@@ -373,8 +374,8 @@ check "the table has a row per week, oldest first, the current one marked" \
   sh -c "echo \"\$1\" | grep -c '^| [0-9]' | grep -qx 4 && echo \"\$1\" | grep '^| [0-9]' | tail -n 1 | grep -q '(so far)'" _ "$out"
 check "a week's row: sessions, refusals, interrupts, rejections, friction per 10, a correction in its session's week, runs, reports" \
   has <(echo "$out") "| $W1 | 2 | 2 | 1 | 0 | 15 | 1 | 0 | 0 | 1 |"
-check "the current week: scan signals not counted twice; a refusal with no transcript here is apart, out of friction" \
-  has <(echo "$out") "| $W0 (so far) | 1 | 1 | 0 | 1 | 20 | 0 | 1 | 1 | 0 |"
+check "the current week: scan signals not counted twice; refusals outside the week's sessions are apart, out of friction" \
+  has <(echo "$out") "| $W0 (so far) | 1 | 1 | 0 | 1 | 20 | 0 | 1 | 2 | 0 |"
 check "a week before counts were complete shows ?" has <(echo "$out") "| $(monday 21) | ? | ? | ? | ? | - | 0 | ? | 0 | 0 |"
 check "a fresh state counts from the first Monday after the first scan's cutoff" [ "$(cat "$O/state/outcomes-since")" = "$(jq -n -r 'now - 15 * 86400 | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')" ]
 check "refusals by subject, per week" sh -c "echo \"\$1\" | grep -qF '| git-policy rule 5 (destructive) | 0 | 0 | 2 | 1 |' && echo \"\$1\" | grep -qF '| checkout-lease | 0 | 0 | 0 | 1 |'" _ "$out"
