@@ -26,13 +26,14 @@
 #       weekly task to spot corrections and flag them.
 #       Also keeps, in $STATE/outcomes, per week (from Monday, UTC) and session, how many messages the
 #       user typed, interrupts, rejected tool calls and runs of 5 failed tool calls. A scan that finds
-#       no $STATE/outcomes first fills it from the lines earlier scans read in the last 28 days, and
-#       records in $STATE/outcomes-since the first Monday from which every transcript was read.
+#       no $STATE/outcomes-since first rebuilds $STATE/outcomes from the lines earlier scans read in the
+#       last 28 days, then records there the first Monday from which every transcript was read.
 #   interview.sh outcomes [--weeks N]
 #       Prints a table, one row per week for the last N weeks (default 8): sessions where the user typed
-#       something, hook refusals, interrupts, rejected tool calls, corrections flagged, runs of failed
-#       tool calls, entries agents logged, and friction (refusals, interrupts, rejections and
-#       corrections) per 10 sessions; then hook refusals by subject for the last 4 of those weeks.
+#       something, hook refusals in those sessions, interrupts, rejected tool calls, friction (those
+#       three) per 10 sessions, corrections flagged (in the corrected session's last week), runs of
+#       failed tool calls, refusals in other sessions (Codex, cloud, not yet scanned) and entries
+#       agents logged; then hook refusals by subject for the last 4 of those weeks.
 #   interview.sh flag <session> "<what the user corrected>"
 #       Logs a "user correction" signal for that session, so the next run interviews it.
 #   interview.sh digest-input
@@ -285,7 +286,7 @@ cmd_scan() {
   # leaves no transcript marked read whose user messages nobody saw.
   local SIGNAL_LOG=$out.signals
   : > "$SIGNAL_LOG"; : > "$out.scanned"; : > "$out.outcomes"
-  if [ ! -f "$STATE/outcomes" ]; then
+  if [ ! -s "$STATE/outcomes-since" ]; then   # rebuilt whole, so safe to redo after any interruption
     # counts are complete from the first Monday after the later of: 28 days ago, and the cutoff of
     # the first scan (its file's time less --days; this scan's own cutoff if there was none)
     local since first
@@ -359,28 +360,34 @@ def rate($a; $b): if $b > 0 then ($a * 100 / $b | round) / 10 | tostring else "-
 ([$rows | split("\n")[] | split("\t") | select(length == 6)
   | {w: .[0], s: .[1], says: (.[2] | num), ints: (.[3] | num), rejs: (.[4] | num), runs: (.[5] | num)}]) as $r
 | ($log | map(. + {w: (.ts? // "" | strings | try (sub("\\.[0-9]+"; "") | fromdateiso8601 | monday) catch null)})) as $l
-| (if $since != "" then $since else ($r | map(.w) | min) end) as $first
+| (if $since != "" then $since else null end) as $first
+| ($r | map(.s) | unique) as $local
+| ($r | map(select(.says > 0)) | group_by(.s) | map({key: .[0].s, value: (map(.w) | unique)}) | from_entries) as $active
+| ($l | map(if .kind == "signal" and .subject == "user correction" and (($active[.session? // ""] // []) | length) > 0
+            then .w as $fw | .w = ((($active[.session] | map(select(. <= $fw))) | last) // $fw) else . end)) as $l
 | ($now | monday) as $this
 | [range($n - 1; -1; -1) as $k | ($now - $k * 604800) | monday] as $weeks
 | def row($w):
     ($r | map(select(.w == $w))) as $rw | ($l | map(select(.w == $w))) as $lw
     | ($rw | map(select(.says > 0) | .s) | unique | length) as $sess
-    | ($lw | map(select(.kind == "denial")) | length) as $ref
+    | ($lw | map(select(.kind == "denial" and ((.session? // "") | IN($local[])))) | length) as $ref
+    | ($lw | map(select(.kind == "denial")) | length - $ref) as $oref
     | ($rw | map(.ints) | add // 0) as $int | ($rw | map(.rejs) | add // 0) as $rej
     | ($lw | map(select(.kind == "signal" and .subject == "user correction")) | length) as $cor
     | (($first != null and $w >= $first)) as $known
-    | "| \($w)\(if $w == $this then " (so far)" else "" end) | \(if $known then $sess else "?" end) | \($ref) | "
-      + "\(if $known then $int else "?" end) | \(if $known then $rej else "?" end) | \($cor) | "
-      + "\(if $known then ($rw | map(.runs) | add // 0) else "?" end) | "
-      + "\($lw | map(select(.kind == "rule" or .kind == "harness")) | length) | "
-      + "\(if $known then rate($ref + $int + $rej + $cor; $sess) else "-" end) |";
+    | def k($x): if $known then $x else "?" end;
+    "| \($w)\(if $w == $this then " (so far)" else "" end) | \(k($sess)) | \(k($ref)) | \(k($int)) | \(k($rej)) | "
+      + "\(if $known then rate($ref + $int + $rej; $sess) else "-" end) | \($cor) | \(k($rw | map(.runs) | add // 0)) | "
+      + "\($oref) | \($lw | map(select(.kind == "rule" or .kind == "harness")) | length) |";
 "# Outcomes by week",
 "",
-"Weeks start on Monday (UTC). Friction: refusals, interrupts, rejected calls and corrections, per 10 sessions",
-"where the user typed something. ? before \(if $first then $first else "any scan kept counts" end), when counts began. Corrections are counted when flagged.",
+"Weeks start on Monday (UTC). Sessions: Claude Code sessions here where the user typed something. Refusals:",
+"hook refusals in those sessions; other refusals are Codex, cloud and not yet scanned sessions. Friction:",
+"refusals, interrupts and rejected calls per 10 sessions. Corrections: flagged by the weekly run (at most 5),",
+"in the corrected session's last week. ? before \($first // "a scan records when counts began"), when counts began.",
 "",
-"| Week | Sessions | Refusals | Interrupts | Rejected calls | Corrections | Failed-call runs | Agent reports | Friction per 10 |",
-"|---|---|---|---|---|---|---|---|---|",
+"| Week | Sessions | Refusals | Interrupts | Rejected calls | Friction per 10 | Corrections | Failed-call runs | Other refusals | Agent reports |",
+"|---|---|---|---|---|---|---|---|---|---|",
 ($weeks[] | row(.)),
 "",
 "## Hook refusals by subject, last 4 weeks",
@@ -404,10 +411,10 @@ cmd_outcomes() {
   case $weeks in ''|*[!0-9]*|0) die "--weeks needs a number above 0" ;; esac
   tmp=$(mktemp "${TMPDIR:-/tmp}/outcomes.XXXXXX") || die "cannot make a temporary file"
   entries > "$tmp"
-  touch "$STATE/outcomes"
-  jq -n -r --rawfile rows "$STATE/outcomes" --slurpfile log "$tmp" --arg since "$(cat "$STATE/outcomes-since" 2>/dev/null)" --argjson now "$(date +%s)" --argjson n "$weeks" "$OUTCOMES_JQ"
+  [ -f "$STATE/outcomes" ] || : > "$tmp.rows"
+  jq -n -r --rawfile rows "$( [ -f "$STATE/outcomes" ] && echo "$STATE/outcomes" || echo "$tmp.rows")" --slurpfile log "$tmp" --arg since "$(cat "$STATE/outcomes-since" 2>/dev/null)" --argjson now "$(date +%s)" --argjson n "$weeks" "$OUTCOMES_JQ"
   local rc=$?
-  rm -f "$tmp"
+  rm -f "$tmp" "$tmp.rows"
   return $rc
 }
 
