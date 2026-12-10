@@ -289,7 +289,7 @@ cmd_scan() {
     # counts are complete from the first Monday after the later of: 28 days ago, and the cutoff of
     # the first scan (its file's time less --days; this scan's own cutoff if there was none)
     local since first
-    first=$(ls "$STATE"/scans/ 2>/dev/null | sed -n 's/^\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\)-\([0-9][0-9]\)\([0-9][0-9]\)\([0-9][0-9]\)-.*\.md$/\1T\2:\3:\4Z/p' | sort | head -n 1)
+    first=$(ls "$STATE"/scans/ 2>/dev/null | sed -n 's/^\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\)-\([0-9][0-9]\)\([0-9][0-9]\)\([0-9][0-9]\)\(-[0-9]*\)\{0,1\}\.md$/\1T\2:\3:\4Z/p' | sort | head -n 1)
     since=$(jq -n -r --arg f "$first" --argjson cut "$cut" --argjson days "$days" --argjson now "$started" \
       '[$now - 28 * 86400, (if $f == "" then $cut else ($f | fromdateiso8601) - $days * 86400 end)] | max
        | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')

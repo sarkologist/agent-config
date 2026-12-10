@@ -378,6 +378,10 @@ sort "$O/state/outcomes" > "$O/before"; rm "$O/state/outcomes"
 printf 'gone\t5\n' >> "$O/state/scanned"   # read once, transcript since deleted
 ov scan >/dev/null
 check "with no outcomes kept, a scan first rebuilds them from the lines earlier scans read" cmp -s "$O/before" <(sort "$O/state/outcomes")
+rm "$O/state/outcomes"; ls "$O"/state/scans/*.md | xargs rm -f
+touch "$O/state/scans/$(jq -n -r 'now - 3 * 86400 | strftime("%Y-%m-%d-%H%M%S")').md"   # the first scan, named the older way
+ov scan >/dev/null
+check "counts are complete from the first Monday after the first scan's file less --days" [ "$(cat "$O/state/outcomes-since")" = "$(jq -n -r 'now - 11 * 86400 | floor | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')" ]
 check "--weeks must be a number above 0" sh -c "! env $OV '$SH' '$IV' outcomes --weeks x 2>/dev/null && ! env $OV '$SH' '$IV' outcomes --weeks 0 2>/dev/null"
 rm -rf "$O/state"; mkdir -p "$O/state"
 check "outcomes with nothing kept and an empty log still prints a table" sh -c "env $OV AGENT_FEEDBACK_LOG='$O/none.jsonl' '$SH' '$IV' outcomes | grep -q '^| Week'"
