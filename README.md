@@ -28,6 +28,12 @@ under, the rules they share, and the checks that keep the setup honest.
   branch. 107 tests. A mod (`claude/skills/test-slot`) shows above the prompt what is in the slot and which
   session put it there, with a button to free it; while no one is testing, what the default branch last
   got, with a button to dismiss that until the branch moves on. 21 tests.
+- **`worktree-sweep.sh`** removes agents' worktrees under `~/worktrees` once their pull request has merged,
+  with their local and remote branches, following the cleanup steps agents are given. Agents are not woken
+  when a pull request merges, so the cleanup they promised was left undone (13 of 18 worktrees on
+  2026-12-09). It keeps any worktree with uncommitted work, one a session changed recently, or one whose
+  branch moved after the merge, and copies ignored files such as `.env` aside first. Log in
+  `~/.claude/state/worktree-sweep/`. 78 tests.
 - **Agent feedback** collects what agents run into, so rules and the harness improve from what they
   hit instead of what I guess. Hooks log every refusal; agents log rules that were unclear, conflicting
   or bent, and harness gaps, with one command (`agent-feedback.sh`); a weekly scan of the transcripts
@@ -55,6 +61,7 @@ that `./link.sh` checks against it.
 | `claude/hooks/git-policy-test.sh` | file link | run by hand |
 | `claude/hooks/checkout-lease.sh` (+ `-test.sh`) | file link | Claude Code PreToolUse and SessionEnd hook: refuses a second session's edits in a checkout another session changed in the last 20 minutes |
 | `claude/hooks/test-slot.sh` (+ `-test.sh`) | file link | agents (rule in `codex/AGENTS.md`), and Claude Code Stop hook (`test-slot.sh hook`): updates a free slot to the default branch, tells a session when the test it put there is out of date |
+| `claude/hooks/worktree-sweep.sh` (+ `-test.sh`) | file link | Claude Code SessionStart hook (`worktree-sweep.sh hook`), at most once in 20 hours, in the background; and the weekly run |
 | `claude/skills/test-slot/` | directory link | Claude Code, as a plugin: any folder in `~/.claude/skills` with a `.claude-plugin/plugin.json` loads in every session. Runs `test-slot.sh` |
 | `claude/hooks/agent-feedback.sh` | file link | agents (rule in `codex/AGENTS.md`), both hooks and `feedback/interview.sh`: appends to `~/.claude/state/agent-feedback.jsonl` |
 | `claude/CLAUDE.md` | file link | Claude Code; imports `~/.codex/AGENTS.md` |
@@ -124,13 +131,14 @@ to the plain name and fill in your own paths.
 bash ~/.claude/hooks/git-policy-test.sh   # the hook's own tests
 bash ~/.claude/hooks/checkout-lease-test.sh
 bash ~/.claude/hooks/test-slot-test.sh
+bash ~/.claude/hooks/worktree-sweep-test.sh
 claude plugin test claude/skills/test-slot
 bash feedback/interview-test.sh           # interview.sh and agent-feedback.sh
 bash shared-check-test.sh                 # shared-check.sh's CI warnings
 bash evals/evals-test.sh                  # the evals' runner and checks; runs no model
 ```
 
-CI (`.github/workflows/checks.yml`) runs the six test scripts on macOS and Ubuntu, and the shared-block
+CI (`.github/workflows/checks.yml`) runs the seven test scripts on macOS and Ubuntu, and the shared-block
 check against this repository's own copies, on every pull request and push to `main`. It doesn't run the
 mod's tests, which need Claude Code.
 

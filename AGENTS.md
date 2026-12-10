@@ -40,6 +40,7 @@ Rules for working on this repository. What it holds and how it is wired up is in
   bash <your checkout>/claude/hooks/git-policy-test.sh
   bash <your checkout>/claude/hooks/checkout-lease-test.sh
   bash <your checkout>/claude/hooks/test-slot-test.sh
+  bash <your checkout>/claude/hooks/worktree-sweep-test.sh
   claude plugin test <your checkout>/claude/skills/test-slot   # CI doesn't run this one
   bash <your checkout>/feedback/interview-test.sh
   bash <your checkout>/shared-check-test.sh

@@ -51,6 +51,17 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=~/.claude/hooks/worktree-sweep.sh; [ -f \"$f\" ] && bash \"$f\" hook; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }
