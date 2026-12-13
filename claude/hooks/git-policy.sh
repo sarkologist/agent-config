@@ -91,9 +91,8 @@ emit() {
   esac
   # Agents asked the user, got a yes, and ran the command again into the same refusal, or left the
   # work undone without handing it over; so every "ask the user" says how a yes is carried out.
-  case $DENY_MSG in *'ask the user'*)
-    DENY_MSG="$DENY_MSG. The hook refuses this command from you even after the user agrees: if they agree, give them the exact command to run themselves" ;;
-  esac
+  # Inserted right after the phrase, before any allowed form the message goes on to name.
+  DENY_MSG=${DENY_MSG/ask the user/ask the user (the hook still refuses the command you ran once they agree, so then give them that exact command to run themselves)}
   jq -nc --arg r "git-policy rule $DENY_N ($name): $DENY_MSG" \
     '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
   log_denial "git-policy rule $DENY_N ($name)" "$DENY_MSG"
