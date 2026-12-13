@@ -90,6 +90,9 @@ raw_case() {  # raw_case <desc> <stdin>: must allow silently
   else FAIL=$((FAIL+1)); echo "FAIL allow $1"; echo "     rc=$rc out=$out"; fi
 }
 sh_() { jq -nc --arg c "$1" '{command:$c}'; }
+reason() {  # reason <cwd> <command>: the refusal text the hook gives
+  jq -nc --arg c "$2" --arg d "$1" '{session_id:"test",hook_event_name:"PreToolUse",tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' \
+    | "$SH" "$HOOK" | jq -r '.hookSpecificOutput.permissionDecisionReason'; }
 fp() { jq -nc --arg p "$1" '{file_path:$p}'; }
 pt() { jq -nc --arg p "$1" '{command:$p}'; }
 
@@ -588,6 +591,12 @@ echo changed > "$F/f.txt"
 run_case deny 5 Bash "$F" "$(sh_ 'git reset --hard')"
 run_case allow "" Bash "$F" "$(sh_ 'git reset --soft HEAD~1')"
 run_case deny 5 Bash "$F" "$(sh_ 'git checkout -- f.txt')"
+r=$(reason "$F" 'git checkout -- f.txt')
+case $r in
+  *"ask the user (the hook still refuses that command as it stands once they agree, so then give them just the refused command to run themselves, written with its full path (git -C /full/path) and any stash or branch named explicitly). Discarding files by name"*)
+    PASS=$((PASS+1)); echo "PASS the hand-over line comes before the allowed form" ;;
+  *) FAIL=$((FAIL+1)); echo "FAIL the hand-over line comes before the allowed form"; echo "     $r" ;;
+esac
 run_case deny 5 Bash "$F" "$(sh_ 'git checkout f.txt')"
 run_case deny 5 Bash "$F" "$(sh_ 'git checkout .')"
 run_case deny 5 Bash "$F" "$(sh_ 'git checkout -f topic')"
@@ -644,6 +653,13 @@ HOOK0=$HOOK HOOK=$T/lone/git-policy.sh
 run_case deny 3 Bash "$F" "$(sh_ 'git add .')"
 HOOK=$HOOK0
 check "without agent-feedback.sh the hook still denies and logs nothing" [ "$(nlog)" = $((n0 + 1)) ]
+
+echo "== an \"ask the user\" refusal says how a yes is carried out"
+r=$(reason "$F" 'git stash drop')
+check "git stash drop: hand the user the command once they agree" \
+  eval 'case $r in *"discards stashed work; ask the user (the hook still refuses that command as it stands once they agree, so then give them just the refused command to run themselves, written with its full path (git -C /full/path) and any stash or branch named explicitly)") true ;; *) false ;; esac'
+r=$(reason "$F" 'git add -A')
+check "a refusal without \"ask the user\" gets no such line" eval 'case $r in *"run themselves"*) false ;; *) true ;; esac'
 
 echo "== multi-line commands"
 # a newline ends a word: BSD awk's split(..., "|") also splits on newline, which once kept "\n" out of SPC
