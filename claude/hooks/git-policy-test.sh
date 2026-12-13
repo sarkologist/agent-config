@@ -593,7 +593,7 @@ run_case allow "" Bash "$F" "$(sh_ 'git reset --soft HEAD~1')"
 run_case deny 5 Bash "$F" "$(sh_ 'git checkout -- f.txt')"
 r=$(reason "$F" 'git checkout -- f.txt')
 case $r in
-  *"ask the user (the hook still refuses the command you ran once they agree, so then give them that exact command to run themselves). Discarding files by name"*)
+  *"ask the user (the hook still refuses that command as it stands once they agree, so then give them just the refused command to run themselves, written with its full path (git -C /full/path) and any stash or branch named explicitly). Discarding files by name"*)
     PASS=$((PASS+1)); echo "PASS the hand-over line comes before the allowed form" ;;
   *) FAIL=$((FAIL+1)); echo "FAIL the hand-over line comes before the allowed form"; echo "     $r" ;;
 esac
@@ -657,7 +657,7 @@ check "without agent-feedback.sh the hook still denies and logs nothing" [ "$(nl
 echo "== an \"ask the user\" refusal says how a yes is carried out"
 r=$(reason "$F" 'git stash drop')
 check "git stash drop: hand the user the command once they agree" \
-  eval 'case $r in *"discards stashed work; ask the user (the hook still refuses the command you ran once they agree, so then give them that exact command to run themselves)") true ;; *) false ;; esac'
+  eval 'case $r in *"discards stashed work; ask the user (the hook still refuses that command as it stands once they agree, so then give them just the refused command to run themselves, written with its full path (git -C /full/path) and any stash or branch named explicitly)") true ;; *) false ;; esac'
 r=$(reason "$F" 'git add -A')
 check "a refusal without \"ask the user\" gets no such line" eval 'case $r in *"run themselves"*) false ;; *) true ;; esac'
 
