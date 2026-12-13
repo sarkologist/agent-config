@@ -645,6 +645,15 @@ run_case deny 3 Bash "$F" "$(sh_ 'git add .')"
 HOOK=$HOOK0
 check "without agent-feedback.sh the hook still denies and logs nothing" [ "$(nlog)" = $((n0 + 1)) ]
 
+echo "== an \"ask the user\" refusal says how a yes is carried out"
+reason() { jq -nc --arg c "$1" --arg d "$F" '{session_id:"test",hook_event_name:"PreToolUse",tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' \
+  | "$SH" "$HOOK" | jq -r '.hookSpecificOutput.permissionDecisionReason'; }
+r=$(reason 'git stash drop')
+check "git stash drop: hand the user the command once they agree" \
+  eval 'case $r in *"ask the user. The hook refuses this command from you even after the user agrees: if they agree, give them the exact command to run themselves") true ;; *) false ;; esac'
+r=$(reason 'git add -A')
+check "a refusal without \"ask the user\" gets no such line" eval 'case $r in *"run themselves"*) false ;; *) true ;; esac'
+
 echo "== multi-line commands"
 # a newline ends a word: BSD awk's split(..., "|") also splits on newline, which once kept "\n" out of SPC
 printf '# test allowlist\n%s\n\n%s\n' "$T/repo" "$T/other" > "$GIT_POLICY_REPOS"
