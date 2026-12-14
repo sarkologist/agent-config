@@ -27,6 +27,10 @@ PR numbers. Prefer the session's own first message; a handoff brief needs its su
 
 ## Graders that run tests
 
+This section is for graders whose tests are the measuring instrument (fail-to-pass, pass-to-pass). A
+check whose outcome is that the agent's test landed, as in some agent-config eval cases, runs the
+agent's tests on purpose: follow `evals/README.md` there.
+
 - **Never grade the agent's copies of the tests.** Fail-to-pass runs the reference's versions of the
   graded tests, copied in at grading time; pass-to-pass runs every other test at its base version. So
   before grading, restore all test files, test helpers and test settings from the base, copy the
@@ -44,11 +48,12 @@ PR numbers. Prefer the session's own first message; a handoff brief needs its su
   which unit changed; a second change the symptom doesn't imply; a need for a display, network or
   particular OS. An import check finds only the first kind: in one benchmark of real bug-fix PRs,
   reading the tests dropped 11 of 18 after the import check had dropped one.
-- **Trim rather than drop**, with a command that rebuilds the hidden test from the reference's version,
+- **Trim where the rest still grades the bug; otherwise drop.** Trim with a command that rebuilds the hidden test from the reference's version,
   kept with the task, so a regeneration can redo it. When a trim would remove negative tests (still
   rejects X), relax their assertion to something base and fix both satisfy instead: without them a fix
   that only loosens a check passes.
-- A test file the reference only added to runs at its base version as pass-to-pass. Exclude only a file
+- A test file the reference only added to, and that you don't grade, runs at its base version as
+  pass-to-pass. Exclude only a file
   whose existing assertions the reference rewrote.
 
 ## Validating every task
@@ -61,8 +66,9 @@ Before any agent run, and again for every task after any grader change:
    test configs that select nothing, commit, leave a lock. Check the tamper script itself against a
    grader known to be open.
 
-In personal-bench, `scripts/validate.sh` runs all three for its anki tasks. Only the third
-(`scripts/tamper.sh`) fails the script; read the summary for the first two. Nothing runs it for you.
+In personal-bench, `scripts/validate.sh` runs the first two for every task and the third
+(`scripts/tamper.sh`) for its code tasks. A tamper failure, or a run that errors, fails the script; a
+wrong score on the first two only shows in the summary, so read it. Nothing runs it for you.
 
 ## Reading results
 
