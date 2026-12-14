@@ -14,11 +14,14 @@ under, the rules they share, and the checks that keep the setup honest.
   `git commit` on the default branch and pushes to it, and makes a push wait for the owner's recorded
   consent (cloud sessions may push other branches without it); it blocks any `gh` merge of a pull
   request into such a repository, from any clone, and, while any checkout is listed, a `gh` merge
-  whose target it cannot tell. The desktop app's auto-merge tool is not covered. Everything else is
+  whose target it cannot tell. The desktop app's auto-merge tool is not covered. Words on my private
+  list (`git-policy.private`) may not reach such a repository: not in a pull request, issue, comment,
+  review, description or label that `gh` posts there, nor in a push of commits or branches that hold
+  them; text it cannot read, such as a body piped in, is refused there while the list exists. Everything else is
   allowed, so agents are not slowed by rules that guard nothing. A revert undoes most of it; the
   exceptions are pushes to public repositories, `gh` actions such as comments, deleting or
   overwriting files outside git (`rm`, `git rm -f`, redirection), which loses uncommitted edits as
-  well as untracked files, and `git reset --merge`. 783 tests.
+  well as untracked files, and `git reset --merge`. 878 tests.
 - **`checkout-lease.sh`** keeps two agent sessions out of one checkout. A session claims a checkout
   just by editing in it; a second session is refused and sent to a git worktree. Nothing to remember,
   so nothing to forget. 65 tests.
@@ -113,13 +116,14 @@ trusted. Trusted on 2026-12-05, then confirmed by live denials in `codex exec` o
 
 ## Machine-specific files
 
-These name this machine's folders, so they are not tracked. Each has a tracked `*.example`: copy it
+These name this machine's folders, or words that must stay private, so they are not tracked. Each has a tracked `*.example`: copy it
 to the plain name and fill in your own paths.
 
 | File | Holds | Live path is |
 |---|---|---|
 | `claude/hooks/git-policy.repos` | public repositories (rules 1–2) and push consent | file link |
 | `claude/hooks/git-policy.immutable` | folders agents may not write to (rule 4) | file link |
+| `claude/hooks/git-policy.private` | words that may not reach a public repository (rule 7); optional | file link |
 | `shared/targets` | which repository carries which shared block | read here only |
 | `codex/hooks.json` | Codex's hook registration | copy |
 | `reference/claude-settings.json` | the hooks, status line and plugin parts of `~/.claude/settings.json`, which the app also writes state into | copy of part |

@@ -8,8 +8,8 @@
 # path never goes missing. Anything that differs is left alone: copy the live file into the
 # repo, review, commit.
 #
-# Machine-specific files (they name this machine's folders) are not tracked: git-policy.repos,
-# git-policy.immutable, shared/targets, codex/hooks.json, reference/claude-settings.json. Each has a
+# Machine-specific files (they name this machine's folders, or private words) are not tracked:
+# git-policy.repos, git-policy.immutable, git-policy.private, shared/targets, codex/hooks.json, reference/claude-settings.json. Each has a
 # tracked *.example; copy it to the plain name and fill in your own paths.
 #
 # Which readers follow symlinks (tested 2026-12-02, Claude Code desktop, codex-cli 0.167):
@@ -25,13 +25,14 @@
 set -u
 R=$(cd "$(dirname "$0")" && pwd)
 LINKS="claude/CLAUDE.md claude/hooks/git-policy.sh claude/hooks/git-policy-test.sh
-claude/hooks/git-policy.repos claude/hooks/git-policy.immutable
+claude/hooks/git-policy.repos claude/hooks/git-policy.immutable claude/hooks/git-policy.private
 claude/hooks/checkout-lease.sh claude/hooks/checkout-lease-test.sh claude/hooks/agent-feedback.sh
 claude/hooks/test-slot.sh claude/hooks/test-slot-test.sh claude/skills/test-slot
 claude/skills/eval-building
 claude/hooks/chrome-window.sh claude/hooks/chrome-window-test.sh
 codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards"
 LOCAL_COPIES="codex/hooks.json"
+OPTIONAL="claude/hooks/git-policy.private"   # linked when present; none means no list
 apply=0; [ "${1:-}" = --apply ] && apply=1
 bad=0
 
@@ -39,7 +40,15 @@ live() { case $1 in claude/*) echo "$HOME/.claude/${1#claude/}" ;; codex/*) echo
 
 for u in $LINKS; do
   src=$R/$u dst=$(live "$u")
-  if [ ! -e "$src" ]; then echo "LOCAL     $u is missing: copy $u.example and fill it in"; bad=1; continue; fi
+  if [ ! -e "$src" ]; then
+    case " $OPTIONAL " in
+      *" $u "*) [ -e "$dst" ] || [ -L "$dst" ] || continue
+        if [ -L "$dst" ]; then echo "OTHERLINK $dst (links elsewhere; this checkout has no $u)"
+        else echo "LOCAL     $u is missing, but $dst is a file: move it to $src, then link it"; fi
+        bad=1; continue ;;
+    esac
+    echo "LOCAL     $u is missing: copy $u.example and fill it in"; bad=1; continue
+  fi
   if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$src" ]; then
     [ -e "$dst" ] || { echo "BROKEN    $dst"; bad=1; }
     continue

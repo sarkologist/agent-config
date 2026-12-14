@@ -1307,6 +1307,169 @@ run_case allow "" Bash / "$(sh_ "M=$F; git -C \"\$M\" status; GH_REPO=bob/x gh p
 run_case deny 1 Bash / "$(sh_ 'R=alice/other; gh pr merge 1 -R "$R"')"
 run_case deny 1 Bash / "$(sh_ 'R=bob/x; gh api -X PUT "repos/$R/pulls/1/merge"')"
 
+echo "== rule 7 private"
+export GIT_POLICY_PRIVATE=$T/git-policy.private
+printf '# test allowlist\n%s\tpush\n\n%s\n' "$T/repo" "$T/other" > "$GIT_POLICY_REPOS"
+rm -f "$GIT_POLICY_PRIVATE"
+run_case allow "" Bash "$R" "$(sh_ 'gh pr create --title x --body "my blue heron"')"
+printf '# private words\n\n  blue heron  \r\nZephyr\nquokka\n' > "$GIT_POLICY_PRIVATE"
+run_case deny 7 Bash "$R" "$(sh_ 'gh pr create --title x --body "my blue heron drafts"')"
+run_case deny 7 Bash "$WT" "$(sh_ 'gh pr create -t x -b "ZEPHYR notes"')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh pr create --title "quokka: a fix" --body ok')"
+run_case allow "" Bash "$R" "$(sh_ 'gh pr create --title x --body "aquokkas; zephyrs; blue herons"')"
+run_case allow "" Bash "$F" "$(sh_ 'gh pr create --title x --body "my blue heron"')"
+run_case deny 7 Bash "$F" "$(sh_ 'gh pr create -R pub-owner/pub-repo --body "my blue heron"')"
+run_case deny 7 Bash "$F" "$(sh_ 'gh pr create -Rpub-owner/pub-repo --body "quokka"')"
+run_case allow "" Bash "$R" "$(sh_ 'gh pr create -R someone/else --body "my blue heron"')"
+run_case deny 7 Bash "$F" "$(sh_ 'gh pr comment https://github.com/alice/other/pull/3 --body "quokka"')"
+run_case deny 7 Bash "$F" "$(sh_ 'gh issue comment https://github.com/alice/other/issues/3 -b quokka')"
+run_case allow "" Bash "$F" "$(sh_ 'gh issue comment https://github.com/bob/x/issues/3 -b quokka')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh pr review 3 --comment -b "see the blue heron"')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh issue create --title x --body quokka')"
+run_case allow "" Bash "$R" "$(sh_ 'gh pr list --search quokka; gh pr view 3 --json body')"
+run_case deny 7 Bash "$R" "$(sh_ "gh pr edit 3 --body-file - <<'EOF'
+Changes for the quokka repo
+EOF")"
+printf 'about the Zephyr drafts\n' > "$T/body-priv.md"
+printf 'nothing private\n' > "$T/body-ok.md"
+run_case deny 7 Bash "$R" "$(sh_ "gh pr edit 3 --body-file $T/body-priv.md")"
+run_case deny 7 Bash "$R" "$(sh_ "gh pr edit 3 --body-file=$T/body-priv.md")"
+run_case deny 7 Bash "$R" "$(sh_ "gh pr edit 3 -F $T/body-priv.md")"
+run_case allow "" Bash "$R" "$(sh_ "gh pr edit 3 --body-file $T/body-ok.md")"
+run_case allow "" Bash "$R" "$(sh_ "B=$T/body-ok.md; gh pr edit 3 --body-file \"\$B\"")"
+run_case deny 7 Bash "$R" "$(sh_ "B=$T/body-priv.md; gh pr edit 3 --body-file \"\$B\"")"
+run_case deny 7 Bash "$R" "$(sh_ "B=\$(mktemp); gh pr edit 3 --body-file \"\$B\"")"
+run_case deny 7 Bash "$R" "$(sh_ "gh pr edit 3 --body-file \"\$B\"")"
+run_case deny 7 Bash "$R" "$(sh_ "gh pr edit 3 --body-file \"\$(mktemp)\"")"
+run_case deny 7 Bash "$R" "$(sh_ "printf x > $T/body-new.md; gh pr edit 3 --body-file $T/body-new.md")"
+run_case deny 7 Bash "$R" "$(sh_ "cat $T/body-ok.md | gh pr edit 3 --body-file -")"
+run_case allow "" Bash "$F" "$(sh_ "gh pr edit 3 --body-file \"\$(mktemp)\"")"
+run_case deny 7 Bash "$R" "$(sh_ 'gh api -X POST repos/{owner}/{repo}/issues/1/comments -f body="quokka"')"
+run_case deny 7 Bash "$F" "$(sh_ 'gh api repos/alice/other/issues/1/comments -f body="quokka"')"
+run_case deny 7 Bash "$F" "$(sh_ "gh api -X PATCH repos/alice/other/pulls/1 -F body=@$T/body-priv.md")"
+run_case allow "" Bash "$F" "$(sh_ 'gh api repos/bob/x/issues/1/comments -f body="quokka"')"
+run_case allow "" Bash "$R" "$(sh_ 'gh api "search/issues?q=quokka"')"
+run_case deny 7 Bash "$F" "$(sh_ "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"quokka\"}) { clientMutationId } }'")"
+run_case allow "" Bash "$F" "$(sh_ "gh api graphql -f query='query { search(query: \"quokka\", type: ISSUE, first: 1) { issueCount } }'")"
+# pushes: the messages and added lines of commits not yet on any remote
+q git -C "$R" worktree add -b priv-base "$T/priv-wt" main
+printf 'one\nthe quokka notes\nthree\n' > "$T/priv-wt/p.txt"
+q git -C "$T/priv-wt" add p.txt
+q git -C "$T/priv-wt" commit -m "add p"
+run_case deny 7 Bash "$T/priv-wt" "$(sh_ 'git push -u origin priv-base')"
+run_case deny 7 Bash "$T/priv-wt" "$(sh_ 'git push')"
+run_case allow "" Bash "$F" "$(sh_ 'git push origin main')"
+q git -C "$T/priv-wt" push -u origin priv-base
+printf 'one\nthe quokka notes\nthree, changed\n' > "$T/priv-wt/p.txt"
+q git -C "$T/priv-wt" commit -am "change a line next to one already published"
+run_case allow "" Bash "$T/priv-wt" "$(sh_ 'git push origin priv-base')"
+q git -C "$T/priv-wt" commit --allow-empty -m "Zephyr: tidy"
+run_case deny 7 Bash "$T/priv-wt" "$(sh_ 'git push origin HEAD')"
+run_case deny 7 Bash "$R" "$(sh_ 'git push origin priv-base:priv-base')"
+# only what gh sends counts, not the rest of the command or a body file's path
+run_case allow "" Bash "$R" "$(sh_ 'git log --grep quokka; gh pr comment 3 --body done')"
+mkdir -p "$T/quokka"; printf 'nothing private\n' > "$T/quokka/body.md"
+run_case allow "" Bash "$R" "$(sh_ "gh pr create --title x --body-file $T/quokka/body.md")"
+run_case allow "" Bash "$R" "$(sh_ "gh pr create --title x --body 'costs \$5, see \$HOME'")"
+# text from $(...), a pipe or a variable assigned one: refused; a variable set to literal text: read
+run_case deny 7 Bash "$R" "$(sh_ "gh pr create --title x --body \"\$(cat $T/body-ok.md)\"")"
+run_case deny 7 Bash "$R" "$(sh_ "B=\$(cat $T/body-ok.md); gh pr create --title x --body \"\$B\"")"
+run_case deny 7 Bash "$R" "$(sh_ "gh pr comment 3 -F - <<< \"\$(cat $T/body-ok.md)\"")"
+run_case deny 7 Bash "$R" "$(sh_ "cat $T/body-ok.md | gh pr comment 3 -F - ; cat <<EOF
+x
+EOF")"
+run_case allow "" Bash "$R" "$(sh_ 'B="nothing private"; gh pr create --title x --body "$B"')"
+run_case deny 7 Bash "$R" "$(sh_ 'B="the quokka"; gh pr create --title x --body "$B"')"
+run_case allow "" Bash "$F" "$(sh_ 'R=bob/x; gh pr comment 3 -R "$R" -b quokka')"
+run_case deny 7 Bash "$F" "$(sh_ 'R=alice/other; gh pr comment 3 -R "$R" -b quokka')"
+# gh api: stdin and files it cannot read are refused too
+run_case deny 7 Bash "$R" "$(sh_ "cat $T/body-ok.md | gh api repos/{owner}/{repo}/issues/1/comments --input -")"
+run_case deny 7 Bash "$R" "$(sh_ "gh api repos/{owner}/{repo}/issues/1/comments -F body=@- < $T/body-ok.md")"
+run_case deny 7 Bash "$R" "$(sh_ 'B=$(mktemp); gh api repos/{owner}/{repo}/issues/1/comments -F body=@"$B"')"
+run_case deny 7 Bash "$R" "$(sh_ "gh api repos/{owner}/{repo}/issues/1/comments -F body=@$T/body-new2.md")"
+run_case allow "" Bash "$R" "$(sh_ "gh api repos/{owner}/{repo}/issues/1/comments --input - <<'EOF'
+{\"body\": \"nothing private\"}
+EOF")"
+run_case deny 7 Bash "$F" "$(sh_ "Q='mutation { addComment(input: {subjectId: \"x\", body: \"quokka\"}) { clientMutationId } }'; gh api graphql -f query=\"\$Q\"")"
+# other gh commands that post text
+run_case deny 7 Bash "$R" "$(sh_ 'gh pr close 3 --comment "the quokka"')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh issue close 3 -c quokka')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh pr reopen 3 --comment quokka')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh repo edit --description "quokka tools"')"
+run_case deny 7 Bash "$F" "$(sh_ 'gh repo edit alice/other --description quokka')"
+run_case allow "" Bash "$F" "$(sh_ 'gh repo edit bob/x --description quokka')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh label create quokka')"
+run_case allow "" Bash "$R" "$(sh_ 'gh pr close 3')"
+run_case allow "" Bash "$R" "$(sh_ 'gh pr create -d -R someone/else --body quokka')"
+# pushes: a variable refspec is read; $(...) is HEAD; a delete checks nothing; names, paths, other remotes
+q git -C "$R" worktree add -b priv-clean "$T/clean-wt" main
+run_case allow "" Bash "$T/priv-wt" "$(sh_ 'BR=priv-clean; git push -u origin "$BR"')"
+run_case deny 7 Bash "$T/priv-wt" "$(sh_ 'BR=priv-base; git push -u origin "$BR"')"
+run_case allow "" Bash "$T/clean-wt" "$(sh_ 'git push -u origin "$(git branch --show-current)"')"
+run_case deny 7 Bash "$T/priv-wt" "$(sh_ 'git push -u origin "$(git branch --show-current)"')"
+q git -C "$R" branch old main
+q git -C "$R" push origin old
+run_case allow "" Bash "$T/priv-wt" "$(sh_ 'git push origin :old')"
+q git -C "$R" worktree add -b quokka-sync "$T/sync-wt" main
+printf 'plain\n' > "$T/sync-wt/notes.md"; q git -C "$T/sync-wt" add notes.md; q git -C "$T/sync-wt" commit -m notes
+run_case deny 7 Bash "$T/sync-wt" "$(sh_ 'git push -u origin HEAD')"
+q git -C "$T/clean-wt" checkout -q -b path-check
+printf 'plain\n' > "$T/clean-wt/zephyr-notes.md"; q git -C "$T/clean-wt" add zephyr-notes.md; q git -C "$T/clean-wt" commit -m notes
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push -u origin path-check')"
+q git -C "$T/clean-wt" checkout -q -b plus-line priv-clean
+printf '++ quokka\n' > "$T/clean-wt/plus.md"; q git -C "$T/clean-wt" add plus.md; q git -C "$T/clean-wt" commit -m plus
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push -u origin plus-line')"
+q git init --bare -b main "$T/private.git"
+q git -C "$R" remote add private "$T/private.git"
+q git -C "$T/clean-wt" checkout -q -b b2 priv-clean
+printf 'the quokka plan\n' > "$T/clean-wt/b2.md"; q git -C "$T/clean-wt" add b2.md; q git -C "$T/clean-wt" commit -m b2
+q git -C "$T/clean-wt" push private b2
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push -u origin b2')"
+q git -C "$T/clean-wt" checkout -q priv-clean
+# a commit or branch made earlier in the same command: the push cannot be read
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git commit --allow-empty -m x && git push -u origin HEAD')"
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git checkout -b new-one && git push -u origin HEAD')"
+run_case allow "" Bash "$T/clean-wt" "$(sh_ 'git status && git branch --show-current && git push -u origin priv-clean')"
+# a body file the same command writes is read as it was: refused
+run_case deny 7 Bash "$R" "$(sh_ "printf 'x\n' > $T/body-ok.md && gh pr create --title x --body-file $T/body-ok.md")"
+run_case deny 7 Bash "$R" "$(sh_ "cat > $T/body-ok.md <<'EOF'
+x
+EOF
+gh pr create --title x --body-file $T/body-ok.md")"
+run_case deny 7 Bash "$R" "$(sh_ "B=$T/body-ok.md; printf x > \"\$B\"; gh pr edit 3 --body-file \"\$B\"")"
+run_case deny 7 Bash "$R" "$(sh_ "printf x > $T/body-ok.md; gh api repos/{owner}/{repo}/issues/1/comments -F body=@$T/body-ok.md")"
+# shell code quoted in a body is text, not something to run
+run_case allow "" Bash "$R" "$(sh_ "gh pr create --title x --body-file - <<'EOF'
+Fixed: \`B=\$(mktemp); gh pr edit 3 --body-file \"\$B\"\` is now refused. Set \`R=\$HOME/x\`, then \`ls \$R\`.
+EOF")"
+run_case allow "" Bash "$R" "$(sh_ "gh pr comment 3 --body 'Run PATH=\$PATH:/x make'")"
+run_case allow "" Bash "$R" "$(sh_ 'gh api repos/{owner}/{repo}/pulls/3/comments -f body=Fixed -f commit_id="$commit_id"')"
+run_case allow "" Bash "$R" "$(sh_ "gh api repos/{owner}/{repo}/issues/1/comments --input - <<'EOF'
+{\"body\": \"use X=\$(date); echo \$X\"}
+EOF")"
+run_case deny 7 Bash "$R" "$(sh_ "gh pr create --title x --body-file - <<EOF
+summary \$(cat $T/body-ok.md)
+EOF")"
+run_case deny 7 Bash "$R" "$(sh_ "gh pr create --title x --body-file - <<EOF
+summary \`cat $T/body-ok.md\`
+EOF")"
+run_case deny 7 Bash "$R" "$(sh_ "gh api repos/{owner}/{repo}/issues/1/comments --input - <<EOF
+{\"body\": \"\$(cat $T/body-ok.md)\"}
+EOF")"
+# /dev/stdin is what the command gives gh, not the hook's own input
+run_case deny 7 Bash "$R" "$(sh_ "cat $T/body-ok.md | gh pr comment 3 --body-file /dev/stdin")"
+run_case deny 7 Bash "$R" "$(sh_ "gh pr comment 3 --body-file /dev/stdin <<'EOF'
+the quokka plan
+EOF")"
+run_case allow "" Bash "$R" "$(sh_ "gh pr comment 3 --body-file /dev/fd/0 <<'EOF'
+nothing private
+EOF")"
+printf '# none\n\n' > "$GIT_POLICY_PRIVATE"
+run_case allow "" Bash "$T/priv-wt" "$(sh_ 'git push origin HEAD')"
+run_case allow "" Bash "$R" "$(sh_ 'gh pr create --title x --body "quokka"')"
+unset GIT_POLICY_PRIVATE
+printf '# test allowlist\n%s\n\n%s\n' "$T/repo" "$T/other" > "$GIT_POLICY_REPOS"
+
 echo "== robustness"
 raw_case "empty stdin" ''
 raw_case "non-JSON stdin" 'not json {'
