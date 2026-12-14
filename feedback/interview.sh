@@ -35,8 +35,8 @@
 #       something, hook refusals in those sessions, interrupts, rejected tool calls, friction (those
 #       three) per 10 sessions, corrections flagged (in the corrected session's last week), runs of
 #       failed tool calls, refusals in sessions not counted that week (Codex, cloud, not yet scanned,
-#       or none typed), entries agents logged, questions to the user per 10 sessions and those that
-#       held the session; then hook refusals by subject for the last 4 of those weeks.
+#       or none typed), entries agents logged, questions to the user per 10 sessions and, per 10
+#       sessions, those that held the session; then hook refusals by subject for the last 4 of those weeks.
 #   interview.sh flag <session> "<what the user corrected>"
 #       Logs a "user correction" signal for that session, so the next run interviews it.
 #   interview.sh digest-input
@@ -391,14 +391,15 @@ def rate($a; $b): if $b > 0 then ($a * 100 / $b | round) / 10 | tostring else "-
     | ($rw | map(.ints) | add // 0) as $int | ($rw | map(.rejs) | add // 0) as $rej
     | ($lw | map(select(.kind == "signal" and .subject == "user correction")) | length) as $cor
     | (($first != null and $w >= $first)) as $known
-    | ($rw | map(select(.says > 0)) | all(.asks != null)) as $akn   # no row from before asks were counted
-    | ($rw | map(select(.says > 0) | .asks // 0) | add // 0) as $ask
+    | ($rw | map(select(.s | IN($in[])))) as $rs   # the week's rows of its sessions, typed in or not
+    | ($rs | all(.asks != null)) as $akn   # no row from before asks were counted
+    | ($rs | map(.asks // 0) | add // 0) as $ask | ($rs | map(.blocks // 0) | add // 0) as $blk
     | def k($x): if $known then $x else "?" end;
     "| \($w)\(if $w == $this then " (so far)" else "" end) | \(k($sess)) | \(k($ref)) | \(k($int)) | \(k($rej)) | "
       + "\(if $known then rate($ref + $int + $rej; $sess) else "-" end) | \($cor) | \(k($rw | map(.runs) | add // 0)) | "
       + "\($oref) | \($lw | map(select(.kind == "rule" or .kind == "harness")) | length) | "
       + "\(if $known and $akn then rate($ask; $sess) else "-" end) | "
-      + "\(if $known and $akn then $rw | map(select(.says > 0) | .blocks // 0) | add // 0 else "?" end) |";
+      + "\(if $known and $akn then rate($blk; $sess) else "-" end) |";
 "# Outcomes by week",
 "",
 "Weeks start on Monday (UTC). Sessions: Claude Code sessions here where the user typed something. Refusals:",
@@ -407,9 +408,9 @@ def rate($a; $b): if $b > 0 then ($a * 100 / $b | round) / 10 | tostring else "-
 "refusals, interrupts and rejected calls per 10 sessions. Corrections: flagged by the weekly run (at most 5),",
 "in the corrected session's last week. Asks: questions the agent put to the user in those sessions (a",
 "wrap_up with a question, or AskUserQuestion), per 10 sessions; blocking: those that held the session until",
-"the user answered. ? before \($first // "a scan records when counts began"), when counts began.",
+"the user answered, per 10 sessions. ? before \($first // "a scan records when counts began"), when counts began.",
 "",
-"| Week | Sessions | Refusals | Interrupts | Rejected calls | Friction per 10 | Corrections | Failed-call runs | Other refusals | Agent reports | Asks per 10 | Blocking asks |",
+"| Week | Sessions | Refusals | Interrupts | Rejected calls | Friction per 10 | Corrections | Failed-call runs | Other refusals | Agent reports | Asks per 10 | Blocking per 10 |",
 "|---|---|---|---|---|---|---|---|---|---|---|---|",
 ($weeks[] | row(.)),
 "",

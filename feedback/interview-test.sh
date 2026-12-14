@@ -381,11 +381,11 @@ check "a scan keeps per-week counts by session" \
 out=$(ov outcomes --weeks 4)
 check "the table has a row per week, oldest first, the current one marked" \
   sh -c "echo \"\$1\" | grep -c '^| [0-9]' | grep -qx 4 && echo \"\$1\" | grep '^| [0-9]' | tail -n 1 | grep -q '(so far)'" _ "$out"
-check "a week's row: sessions, refusals, interrupts, rejections, friction per 10, a correction in its session's week, runs, reports, asks per 10, blocking asks" \
+check "a week's row: sessions, refusals, interrupts, rejections, friction per 10, a correction in its session's week, runs, reports, asks and blocking asks per 10" \
   has <(echo "$out") "| $W1 | 2 | 2 | 1 | 0 | 15 | 1 | 0 | 0 | 1 | 5 | 0 |"
 check "the current week: scan signals not counted twice; refusals outside the week's sessions are apart, out of friction" \
-  has <(echo "$out") "| $W0 (so far) | 1 | 1 | 0 | 1 | 20 | 0 | 1 | 2 | 0 | 20 | 2 |"
-check "a week before counts were complete shows ?" has <(echo "$out") "| $(monday 21) | ? | ? | ? | ? | - | 0 | ? | 0 | 0 | - | ? |"
+  has <(echo "$out") "| $W0 (so far) | 1 | 1 | 0 | 1 | 20 | 0 | 1 | 2 | 0 | 20 | 20 |"
+check "a week before counts were complete shows ?" has <(echo "$out") "| $(monday 21) | ? | ? | ? | ? | - | 0 | ? | 0 | 0 | - | - |"
 check "a fresh state counts from the first Monday after the first scan's cutoff" [ "$(cat "$O/state/outcomes-since")" = "$(jq -n -r 'now - 15 * 86400 | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')" ]
 check "refusals by subject, per week" sh -c "echo \"\$1\" | grep -qF '| git-policy rule 5 (destructive) | 0 | 0 | 2 | 1 |' && echo \"\$1\" | grep -qF '| checkout-lease | 0 | 0 | 0 | 1 |'" _ "$out"
 sort "$O/state/outcomes" > "$O/before"; rm "$O/state/outcomes" "$O/state/outcomes-since"
@@ -404,7 +404,14 @@ check "counts are complete from the first Monday after the first scan's file les
 sort "$O/state/outcomes" > "$O/before"; cp "$O/state/outcomes-since" "$O/since-before"
 awk -F'\t' -v OFS='\t' '{ NF = 6; print }' "$O/before" > "$O/state/outcomes"
 out=$(ov outcomes --weeks 4)
-check "rows from before asks were counted show no asks" has <(echo "$out") "| $W1 | 2 | 2 | 1 | 0 | 15 | 1 | 0 | 0 | 1 | - | ? |"
+check "rows from before asks were counted show no asks" has <(echo "$out") "| $W1 | 2 | 2 | 1 | 0 | 15 | 1 | 0 | 0 | 1 | - | - |"
+# a session read twice in one week, the second time with nothing typed (woken by the app): its asks count
+printf '%s\to1\t0\t0\t0\t0\t3\t1\n' "$W1" >> "$O/before"
+cp "$O/before" "$O/state/outcomes"
+check "asks from a later scan of a session that typed nothing then still count" \
+  has <(ov outcomes --weeks 4) "| $W1 | 2 | 2 | 1 | 0 | 15 | 1 | 0 | 0 | 1 | 20 | 5 |"
+grep -v "^$W1	o1	0	" "$O/before" > "$O/before.x"; mv "$O/before.x" "$O/before"
+awk -F'\t' -v OFS='\t' '{ NF = 6; print }' "$O/before" > "$O/state/outcomes"
 ov scan >/dev/null
 check "a scan rebuilds rows from before asks were counted" \
   sh -c "sort '$O/state/outcomes' | cmp -s '$O/before' - && cmp -s '$O/since-before' '$O/state/outcomes-since'"
