@@ -107,12 +107,19 @@ case $first in open*) ok "not running: no osascript before open (it would launch
 state Darwin 1 0 ok slow; run "" "$(call $NAV)"
 expect "window appears after a second: waits for it" 1 context 4
 [ "$(grep -c '^osascript' "$S/log")" -ge 3 ] && ok "polled the window count while waiting" || bad "polled the window count while waiting" "log: $(tr '\n' '|' < "$S/log")"
+[ "$SECS" -ge 1 ] && ok "did not return before the window appeared" || bad "did not return before the window appeared" "took ${SECS}s"
+state Darwin 1 0 ok ok; CHROME_WINDOW_WAIT=10 run "" "$(call $NAV)"
+expect "window there at once: does not wait out CHROME_WINDOW_WAIT" 1 context 3
 
 echo "== never blocks, never fails"
 state Darwin 1 0 fail ok; run "" "$(call $NAV)"
 expect "osascript refused (Automation): does not open (a reopen raises Chrome), silent" 0 none 1
 state Darwin 1 0 hang ok; run "" "$(call $NAV)"
 expect "osascript hangs: gives up after CHROME_WINDOW_ASK, does not open, silent" 0 none 3
+state Darwin 0 0 fail ok; run "" "$(call $NAV)"
+expect "not running, then osascript refused: starts it, stops waiting" 1 context 3
+state Darwin 0 0 hang ok; run "" "$(call $NAV)"
+expect "not running, then osascript hangs: starts it, gives up after CHROME_WINDOW_ASK" 1 context 4
 state Darwin 0 0 ok fail; run "" "$(call $NAV)"
 expect "Chrome not installed: open fails, silent" 1 none 1
 state Darwin 1 0 ok nowindow; run "" "$(call $NAV)"

@@ -15,6 +15,9 @@
 # reopen event that `open` sends to a running Chrome by raising its windows and taking focus, which
 # on every call would cost more than the rare windowless case it fixes.
 #
+# Assumes Claude in Chrome runs in this Mac's Google Chrome; with the extension in another browser,
+# a Google Chrome that is not running would be started on each call. Remove the hook then.
+#
 # Registration: reference/claude-settings.example.json, matcher "mcp__claude-in-chrome__.*".
 # Env (for tests): CHROME_WINDOW_APP (default "Google Chrome"), CHROME_WINDOW_WAIT (seconds to wait
 # for a window, default 6), CHROME_WINDOW_ASK (seconds osascript may take, default 2).
