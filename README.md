@@ -62,7 +62,7 @@ that `./link.sh` checks against it.
 | `claude/hooks/test-slot.sh` (+ `-test.sh`) | file link | agents (rule in `codex/AGENTS.md`), and Claude Code Stop hook (`test-slot.sh hook`): updates a free slot to the default branch, tells a session when the test it put there is out of date |
 | `claude/skills/test-slot/` | directory link | Claude Code, as a plugin: any folder in `~/.claude/skills` with a `.claude-plugin/plugin.json` loads in every session. Runs `test-slot.sh` |
 | `claude/hooks/chrome-window.sh` (+ `-test.sh`) | file link | Claude Code PreToolUse hook for `mcp__claude-in-chrome__*`: opens Chrome in the background when it has no window |
-| `claude/skills/eval-building/` | directory link | Claude Code, as a skill it loads when building or changing evals, benchmarks or graders: the practices learned building personal-bench |
+| `claude/skills/eval-building/` | directory link | Claude Code, as a skill it loads when building or changing evals, benchmarks or graders: the practices learned building a benchmark of real bug-fix PRs |
 | `claude/hooks/agent-feedback.sh` | file link | agents (rule in `codex/AGENTS.md`), both hooks and `feedback/interview.sh`: appends to `~/.claude/state/agent-feedback.jsonl` |
 | `claude/CLAUDE.md` | file link | Claude Code; imports `~/.codex/AGENTS.md` |
 | `codex/AGENTS.md` | file link | Codex, and Claude Code through that import |
