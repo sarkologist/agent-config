@@ -35,7 +35,8 @@ under, the rules they share, and the checks that keep the setup honest.
   failed tool calls); a weekly task resumes a fork of each session that logged or showed something,
   asks it what happened and what would have helped, and opens a pull request with the changes it
   supports. Each digest opens with counts by week (hook refusals, interrupts and rejected tool calls
-  per 10 sessions, and corrections apart), so whether the changes help shows as a trend. See `feedback/`.
+  per 10 sessions, corrections apart, and questions agents put to me per 10 sessions), so whether the
+  changes help shows as a trend. See `feedback/`.
 - **`evals/`** measures whether a change to the rules or hooks changes what agents do: small tasks in
   throwaway repositories, run headless under different versions of this config and judged by a script.
   See `evals/README.md`.

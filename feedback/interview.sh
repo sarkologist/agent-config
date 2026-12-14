@@ -25,16 +25,19 @@
 #       Writes everything the user typed, by session, to $STATE/scans/<date>-<time>-<pid>.md, for the
 #       weekly task to spot corrections and flag them.
 #       Also keeps, in $STATE/outcomes, per week (from Monday, UTC) and session, how many messages the
-#       user typed, interrupts, rejected tool calls and runs of 5 failed tool calls. A scan that finds
-#       no $STATE/outcomes-since first rebuilds $STATE/outcomes from the lines earlier scans read in the
-#       last 28 days, then records there the first Monday from which every transcript was read.
+#       user typed, interrupts, rejected tool calls, runs of 5 failed tool calls, and questions the
+#       agent put to the user (all, and those that held the session until answered). A scan that finds
+#       no $STATE/outcomes-since first rebuilds $STATE/outcomes from the lines earlier scans read in
+#       the last 28 days, then records there the first Monday from which every transcript was read.
+#       One that finds rows kept before questions were counted recounts the weeks of the last 28 days
+#       it can read whole, keeping older rows and the start date.
 #   interview.sh outcomes [--weeks N]
 #       Prints a table, one row per week for the last N weeks (default 8): sessions where the user typed
 #       something, hook refusals in those sessions, interrupts, rejected tool calls, friction (those
 #       three) per 10 sessions, corrections flagged (in the corrected session's last week), runs of
 #       failed tool calls, refusals in sessions not counted that week (Codex, cloud, not yet scanned,
-#       or none typed) and entries
-#       agents logged; then hook refusals by subject for the last 4 of those weeks.
+#       or none typed), entries agents logged, questions to the user per 10 sessions and, per 10
+#       sessions, those that held the session; then hook refusals by subject for the last 4 of those weeks.
 #   interview.sh flag <session> "<what the user corrected>"
 #       Logs a "user correction" signal for that session, so the next run interviews it.
 #   interview.sh digest-input
@@ -171,13 +174,15 @@ $(entries | jq -c --arg s "$id" 'select(.session == $s) | del(.session, .agent)'
   echo "interviewed: $n_ok; failed: $n_fail"
 }
 
-# SCAN_JQ: reads transcript lines, prints {says, ints, rejs, streak}. says: what the user typed
+# SCAN_JQ: reads transcript lines, prints {says, ints, rejs, streak, weeks}. says: what the user typed
 # (not tool results, hook or app messages, or compaction summaries); ints: per interrupt (not one that
 # just follows a rejection), what the user typed next; rejs: per rejected tool call, the reason the user
 # gave with it, else what they typed next; streak: longest run of failed tool results. Lines a fork
 # copied from its parent keep the parent's sessionId; those whose parent transcript exists ($skip) are
 # left to the parent. weeks: per week the lines fall in (a line without a timestamp: $now's), the
-# counts of says, ints and rejs, and runs: failed tool results reaching 5 in a row, in the week of the 5th.
+# counts of says, ints and rejs, runs: failed tool results reaching 5 in a row, in the week of the 5th,
+# asks: questions the agent put to the user (a wrap_up call with an ask, or AskUserQuestion), and
+# blocks: those that held the session until the user answered (wrap_up's blocked, or AskUserQuestion).
 read -r -d '' SCAN_JQ <<'JQ'
 def txt: if type == "string" then . elif type == "array" then map(select(type == "object" and .type == "text") | .text) | join(" ") else "" end;
 def said: gsub("\\s+"; " ") | ltrimstr(" ") | .[0:300];
@@ -192,6 +197,13 @@ def ev:
   | if (.isSidechain // false) or ((.sessionId // "") | IN($skip[])) then empty
     elif .type == "attachment" and .attachment.type? == "queued_command" and .attachment.origin.kind? == "human" then
       .attachment.prompt | txt | text_ev($m)   # typed while the agent was working
+    elif .type == "assistant" then
+      .message.content? | (if type == "array" then .[] else empty end)
+      | select(type == "object" and .type == "tool_use")
+      | if (.name // "" | tostring | test("(^|__)wrap_up$")) then
+          select(.input.ask? // "" | tostring | test("\\S")) | {k: "ask", b: (.input.blocked? == true)}
+        elif .name == "AskUserQuestion" then {k: "ask", b: true}
+        else empty end
     elif .type != "user" then empty
     else .message.content
     | (if type == "array" then .[] else . end)
@@ -219,7 +231,8 @@ def ev:
      | [range(0; $e | length) as $i | $e[$i] + {i: $i}] | group_by(.w)
      | map({w: .[0].w, says: map(select(.k == "say")) | length,
             ints: map(select(.k == "int" and (.i == 0 or $e[.i - 1].k != "rej"))) | length,
-            rejs: map(select(.k == "rej")) | length, runs: ($runs[.[0].w] // 0)}))}
+            rejs: map(select(.k == "rej")) | length, runs: ($runs[.[0].w] // 0),
+            asks: map(select(.k == "ask")) | length, blocks: map(select(.k == "ask" and .b)) | length}))}
 JQ
 
 # summarize <transcript> <start> <n> <cutoff|null>: SCAN_JQ's summary of lines start+1..n
@@ -231,13 +244,16 @@ summarize() {
     | jq -R -s -c 'split("\n") | map(select(. != ""))')
   head -n "$3" "$1" | tail -n +$(($2 + 1)) | jq -n -R -c --argjson skip "${skip:-[]}" --argjson cutoff "$4" --argjson now "$(date +%s)" "$SCAN_JQ"
 }
-# outcome_rows <session> <summary>: its rows for $STATE/outcomes (week, session, says, ints, rejs, runs)
-outcome_rows() { jq -r --arg id "$1" '.weeks[] | [.w, $id, .says, .ints, .rejs, .runs] | @tsv' <<<"$2"; }
+# outcome_rows <session> <summary>: its rows for $STATE/outcomes (week, session, says, ints, rejs, runs,
+# asks, blocks). Rows written before asks were counted have 6 fields.
+outcome_rows() { jq -r --arg id "$1" '.weeks[] | [.w, $id, .says, .ints, .rejs, .runs, .asks, .blocks] | @tsv' <<<"$2"; }
 
 # backfill_outcomes <cutoff>: $STATE/outcomes from the lines earlier scans read, back to cutoff (epoch
 # seconds), so the first table after outcomes began has weeks to compare. Written whole or not at all.
+# With a Monday as keep: rows already kept for weeks before it stay as they are, and the backfill
+# gives the weeks from it on (its weeks before it are only partly read).
 backfill_outcomes() {
-  local id n f sum days have
+  local id n f sum days have keep=${2:-}
   days=$(( ($(date +%s) - $1) / 86400 + 1 ))
   : > "$STATE/outcomes.part" || return 1
   while IFS=$'\t' read -r id n; do
@@ -250,6 +266,10 @@ backfill_outcomes() {
     sum=$(summarize "$f" 0 "$n" "$1") || continue
     outcome_rows "$id" "$sum" >> "$STATE/outcomes.part"
   done < <(awk -F'\t' '$2 ~ /^[0-9]+$/ { n[$1] = $2 } END { for (s in n) if (n[s] > 0) print s "\t" n[s] }' "$STATE/scanned" | sort)
+  if [ -n "$keep" ]; then
+    { awk -F'\t' -v m="$keep" '$1 < m' "$STATE/outcomes" && awk -F'\t' -v m="$keep" '$1 >= m' "$STATE/outcomes.part"; } > "$STATE/outcomes.kept" \
+      && mv -f "$STATE/outcomes.kept" "$STATE/outcomes.part" || return 1
+  fi
   mv -f "$STATE/outcomes.part" "$STATE/outcomes"
 }
 
@@ -287,7 +307,8 @@ cmd_scan() {
   # leaves no transcript marked read whose user messages nobody saw.
   local SIGNAL_LOG=$out.signals
   : > "$SIGNAL_LOG"; : > "$out.scanned"; : > "$out.outcomes"
-  if [ ! -s "$STATE/outcomes-since" ]; then   # rebuilt whole, so safe to redo after any interruption
+  # rebuilt whole, so safe to redo after any interruption
+  if [ ! -s "$STATE/outcomes-since" ]; then
     # counts are complete from the first Monday after the later of: 28 days ago, and the cutoff of
     # the first scan (its file's time less --days; this scan's own cutoff if there was none)
     local since first
@@ -297,6 +318,12 @@ cmd_scan() {
        | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')
     backfill_outcomes $((started - 28 * 86400)) && printf '%s\n' "$since" > "$STATE/outcomes-since" \
       || die "could not write $STATE/outcomes"
+  elif awk -F'\t' 'NF == 6 { f = 1; exit } END { exit !f }' "$STATE/outcomes" 2>/dev/null; then
+    # rows from before asks were counted: the weeks of the last 28 days that the backfill reads whole
+    # are counted again, with asks; older rows and the start date stay
+    local whole
+    whole=$(jq -n -r --argjson now "$started" '$now - 28 * 86400 | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')
+    backfill_outcomes $((started - 28 * 86400)) "$whole" || die "could not write $STATE/outcomes"
   fi
   { echo "# What the user typed, by session, since the last scan"
     echo
@@ -358,8 +385,9 @@ read -r -d '' OUTCOMES_JQ <<'JQ'
 def monday: floor | (. / 86400 | floor) as $d | ($d - (($d + 3) % 7)) * 86400 | strftime("%Y-%m-%d");
 def num: tonumber? // 0;
 def rate($a; $b): if $b > 0 then ($a * 100 / $b | round) / 10 | tostring else "-" end;
-([$rows | split("\n")[] | split("\t") | select(length == 6)
-  | {w: .[0], s: .[1], says: (.[2] | num), ints: (.[3] | num), rejs: (.[4] | num), runs: (.[5] | num)}]) as $r
+([$rows | split("\n")[] | split("\t") | select(length == 6 or length == 8)
+  | {w: .[0], s: .[1], says: (.[2] | num), ints: (.[3] | num), rejs: (.[4] | num), runs: (.[5] | num),
+     asks: (if length == 8 then .[6] | num else null end), blocks: (if length == 8 then .[7] | num else null end)}]) as $r
 | ($log | map(. + {w: (.ts? // "" | strings | try (sub("\\.[0-9]+"; "") | fromdateiso8601 | monday) catch null)})) as $l
 | (if $since != "" then $since else null end) as $first
 | ($r | map(select(.says > 0)) | group_by(.s) | map({key: .[0].s, value: (map(.w) | unique)}) | from_entries) as $active
@@ -375,20 +403,27 @@ def rate($a; $b): if $b > 0 then ($a * 100 / $b | round) / 10 | tostring else "-
     | ($rw | map(.ints) | add // 0) as $int | ($rw | map(.rejs) | add // 0) as $rej
     | ($lw | map(select(.kind == "signal" and .subject == "user correction")) | length) as $cor
     | (($first != null and $w >= $first)) as $known
+    | ($rw | map(select(.s | IN($in[])))) as $rs   # the week's rows of its sessions, typed in or not
+    | ($rs | all(.asks != null)) as $akn   # no row from before asks were counted
+    | ($rs | map(.asks // 0) | add // 0) as $ask | ($rs | map(.blocks // 0) | add // 0) as $blk
     | def k($x): if $known then $x else "?" end;
     "| \($w)\(if $w == $this then " (so far)" else "" end) | \(k($sess)) | \(k($ref)) | \(k($int)) | \(k($rej)) | "
       + "\(if $known then rate($ref + $int + $rej; $sess) else "-" end) | \($cor) | \(k($rw | map(.runs) | add // 0)) | "
-      + "\($oref) | \($lw | map(select(.kind == "rule" or .kind == "harness")) | length) |";
+      + "\($oref) | \($lw | map(select(.kind == "rule" or .kind == "harness")) | length) | "
+      + "\(if $known and $akn then rate($ask; $sess) else "-" end) | "
+      + "\(if $known and $akn then rate($blk; $sess) else "-" end) |";
 "# Outcomes by week",
 "",
 "Weeks start on Monday (UTC). Sessions: Claude Code sessions here where the user typed something. Refusals:",
 "hook refusals in those sessions; other refusals are in sessions not counted that week (Codex, cloud, not yet",
 "scanned, or no message typed that week). Friction:",
 "refusals, interrupts and rejected calls per 10 sessions. Corrections: flagged by the weekly run (at most 5),",
-"in the corrected session's last week. ? before \($first // "a scan records when counts began"), when counts began.",
+"in the corrected session's last week. Asks: questions the agent put to the user in those sessions (a",
+"wrap_up with a question, or AskUserQuestion), per 10 sessions; blocking: those that held the session until",
+"the user answered, per 10 sessions. ? before \($first // "a scan records when counts began"), when counts began.",
 "",
-"| Week | Sessions | Refusals | Interrupts | Rejected calls | Friction per 10 | Corrections | Failed-call runs | Other refusals | Agent reports |",
-"|---|---|---|---|---|---|---|---|---|---|",
+"| Week | Sessions | Refusals | Interrupts | Rejected calls | Friction per 10 | Corrections | Failed-call runs | Other refusals | Agent reports | Asks per 10 | Blocking per 10 |",
+"|---|---|---|---|---|---|---|---|---|---|---|---|",
 ($weeks[] | row(.)),
 "",
 "## Hook refusals by subject, last 4 weeks",
