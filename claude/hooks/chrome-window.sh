@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# chrome-window.sh: Claude Code PreToolUse hook for Claude in Chrome (mcp__claude-in-chrome__*).
+#
+# Claude in Chrome reports "not connected" while Chrome runs with no window open (seen many times;
+# observed 2026-12-14: windows 0, every call "not connected"; `open -g -a "Google Chrome"` made a
+# window, the next call still failed, the one after connected). So before such a call: if Chrome has
+# no window, or is not running, open it in the background (`open -g`: no focus taken), wait a few
+# seconds for a window, and tell the agent to retry once if this call still says "not connected".
+#
+# Never blocks or fails the call: always exits 0, prints nothing unless it opened Chrome.
+# Window count comes from AppleScript, which needs the Automation permission for Chrome (granted to
+# the app Claude Code runs under). If osascript errors or hangs (permission refused, a pending
+# prompt) while Chrome runs, the count is unknown: the hook then runs `open -g` without waiting and
+# says nothing, since on a Chrome that has a window that only sends a reopen event, which changes
+# nothing visible, and it would otherwise slow every call.
+#
+# Registration: reference/claude-settings.example.json, matcher "mcp__claude-in-chrome__.*".
+# Env (for tests): CHROME_WINDOW_APP (default "Google Chrome"), CHROME_WINDOW_WAIT (seconds to wait
+# for a window, default 6), CHROME_WINDOW_ASK (seconds osascript may take, default 2).
+
+APP=${CHROME_WINDOW_APP:-Google Chrome}
+WAIT=${CHROME_WINDOW_WAIT:-6}
+ASK=${CHROME_WINDOW_ASK:-2}
+
+input=$(cat)
+printf '%s' "$input" | grep -Eq '"tool_name"[[:space:]]*:[[:space:]]*"mcp__claude-in-chrome__' || exit 0
+[ "$(uname 2>/dev/null)" = Darwin ] || exit 0
+
+# windows: print Chrome's window count, or nothing if osascript fails or takes longer than $ASK.
+# Only call it while Chrome runs: `tell application` would launch it.
+windows() {
+  local out=$TMPDIR_/n pid i=0
+  : > "$out"
+  osascript -e "tell application \"$APP\" to count windows" > "$out" 2>/dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    [ $i -ge $((ASK * 10)) ] && { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; return; }
+    sleep 0.1; i=$((i+1))
+  done
+  wait "$pid" || return
+  tr -d '[:space:]' < "$out" | grep -E '^[0-9]+$'
+}
+
+TMPDIR_=$(mktemp -d "${TMPDIR:-/tmp}/chrome-window.XXXXXX" 2>/dev/null) || exit 0
+trap 'rm -rf "$TMPDIR_"' EXIT
+
+running=0
+pgrep -x "$APP" >/dev/null 2>&1 && running=1
+if [ $running = 1 ]; then
+  n=$(windows)
+  [ -z "$n" ] && { open -g -a "$APP" >/dev/null 2>&1; exit 0; }
+  [ "$n" -gt 0 ] && exit 0
+fi
+
+open -g -a "$APP" >/dev/null 2>&1 || exit 0
+
+# Wait for a window (or, if the count cannot be read, for Chrome to run), then a moment more.
+end=$((SECONDS + WAIT)) seen=0
+while [ $SECONDS -lt $end ]; do
+  if pgrep -x "$APP" >/dev/null 2>&1; then
+    n=$(windows)
+    if [ -z "$n" ] || [ "$n" -gt 0 ]; then seen=1; break; fi
+  fi
+  sleep 0.25
+done
+[ $seen = 1 ] && sleep 1
+
+if [ $running = 1 ]; then what="Chrome was running with no window open"; else what="Chrome was not running"; fi
+msg="$what, so a hook opened it in the background (chrome-window.sh). If this Claude in Chrome call says it is not connected, retry it once or twice before telling the user to fix the extension."
+printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"%s"}}\n' "$msg"
+exit 0

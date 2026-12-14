@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# chrome-window-test.sh: self-contained tests for chrome-window.sh. Chrome is a stand-in: uname,
+# pgrep, osascript and open are stubs on PATH whose state lives under ${TMPDIR:-/tmp}, so no real
+# Chrome window is opened, closed or counted. Exits 1 if any case fails.
+# The hook runs under CHROME_WINDOW_TEST_SHELL (default /bin/bash, i.e. bash 3.2 on macOS).
+
+HOOK=$(cd "$(dirname "$0")" && pwd)/chrome-window.sh
+SH=${CHROME_WINDOW_TEST_SHELL:-/bin/bash}
+TD=${TMPDIR:-/tmp}
+T=$(mktemp -d "${TD%/}/chrome-window-test.XXXXXX") || exit 2
+trap 'rm -rf "$T"' EXIT
+B=$T/bin S=$T/state
+mkdir -p "$B" "$S"
+export STUB=$S CHROME_WINDOW_WAIT=2 CHROME_WINDOW_ASK=1
+
+# State: $S/os (uname output), $S/running (exists while "Chrome" runs), $S/windows (count),
+# $S/ask (ok|fail|hang), $S/open (ok|fail|nowindow|slow); calls are appended to $S/log.
+cat > "$B/uname" <<'EOF'
+#!/bin/sh
+cat "$STUB/os"
+EOF
+cat > "$B/pgrep" <<'EOF'
+#!/bin/sh
+echo "pgrep $*" >> "$STUB/log"
+[ "$1 $2" = "-x Google Chrome" ] && [ -e "$STUB/running" ]
+EOF
+cat > "$B/osascript" <<'EOF'
+#!/bin/sh
+echo "osascript $*" >> "$STUB/log"
+case $(cat "$STUB/ask") in
+  fail) echo "execution error: Not authorized to send Apple events to Google Chrome. (-1743)" >&2; exit 1 ;;
+  hang) sleep 30 ;;
+esac
+cat "$STUB/windows"
+EOF
+cat > "$B/open" <<'EOF'
+#!/bin/sh
+echo "open $*" >> "$STUB/log"
+case $(cat "$STUB/open") in
+  fail) echo "Unable to find application named 'Google Chrome'" >&2; exit 1 ;;
+  nowindow) touch "$STUB/running" ;;
+  slow) touch "$STUB/running"; ( sleep 1; echo 1 > "$STUB/windows" ) >/dev/null 2>&1 & ;;
+  *) touch "$STUB/running"; echo 1 > "$STUB/windows" ;;
+esac
+EOF
+chmod +x "$B"/*
+export PATH="$B:$PATH"
+
+# state OS RUNNING(0|1) WINDOWS ASK OPEN
+state() {
+  rm -f "$S"/*
+  echo "$1" > "$S/os"; [ "$2" = 1 ] && touch "$S/running"
+  echo "$3" > "$S/windows"; echo "$4" > "$S/ask"; echo "$5" > "$S/open"; : > "$S/log"
+}
+call() { jq -nc --arg t "$1" '{hook_event_name:"PreToolUse",session_id:"s",tool_name:$t,tool_input:{}}'; }
+NAV=mcp__claude-in-chrome__navigate
+
+PASS=0 FAIL=0
+ok()  { PASS=$((PASS+1)); echo "PASS $1"; }
+bad() { FAIL=$((FAIL+1)); echo "FAIL $1"; shift; for l in "$@"; do echo "     $l"; done; }
+# run DESC JSON: runs the hook, sets OUT, RC, SECS
+run() {
+  local t0=$SECONDS
+  OUT=$(printf '%s' "$2" | "$SH" "$HOOK" 2>"$T/err"); RC=$?; SECS=$((SECONDS - t0))
+}
+opened() { grep -qx 'open -g -a Google Chrome' "$S/log"; }
+# expect DESC OPENED(0|1) OUTPUT(none|context) [MAXSECS]
+expect() {
+  local why=""
+  [ $RC = 0 ] || why="exit $RC"
+  if [ "$2" = 1 ]; then opened || why="$why; did not run open -g -a"; else ! grep -q '^open' "$S/log" || why="$why; ran open"; fi
+  case $3 in
+    none) [ -z "$OUT" ] || why="$why; printed output" ;;
+    context) printf '%s' "$OUT" | jq -e '.hookSpecificOutput.hookEventName == "PreToolUse" and (.hookSpecificOutput.additionalContext | test("retry"))' >/dev/null 2>&1 \
+               || why="$why; no additionalContext JSON" ;;
+  esac
+  [ -s "$T/err" ] && why="$why; wrote to stderr"
+  [ -n "${4:-}" ] && [ "$SECS" -gt "$4" ] && why="$why; took ${SECS}s (max $4)"
+  if [ -z "$why" ]; then ok "$1"; else bad "$1" "${why#; }" "out=$OUT" "log: $(tr '\n' '|' < "$S/log")"; fi
+}
+
+echo "== does nothing"
+state Darwin 1 0 ok ok; run "" "$(call Bash)"
+expect "another tool, even with Chrome windowless" 0 none 1
+[ ! -s "$S/log" ] && ok "another tool: no pgrep or osascript at all" || bad "another tool: no pgrep or osascript at all" "log: $(cat "$S/log")"
+state Darwin 1 0 ok ok; run "" "$(call mcp__Claude_Browser__navigate)"
+expect "the built-in browser's tools" 0 none 1
+state Linux 1 0 ok ok; run "" "$(call $NAV)"
+expect "not macOS" 0 none 1
+state Darwin 1 2 ok ok; run "" "$(call $NAV)"
+expect "Chrome has windows" 0 none 1
+state Darwin 1 1 ok ok; run "" '{"tool_name": "mcp__claude-in-chrome__tabs_context_mcp", "tool_input": {}}'
+expect "Chrome has a window (JSON with spaces)" 0 none 1
+
+echo "== opens Chrome"
+state Darwin 1 0 ok ok; run "" "$(call $NAV)"
+expect "running with no window: opens it in the background" 1 context 4
+printf '%s' "$OUT" | grep -q 'no window open' && ok "message says it had no window" || bad "message says it had no window" "out=$OUT"
+state Darwin 1 0 ok ok; run "" '{"tool_name": "mcp__claude-in-chrome__computer"}'
+expect "running with no window (JSON with spaces)" 1 context 4
+state Darwin 0 0 ok ok; run "" "$(call $NAV)"
+expect "not running: starts it in the background" 1 context 4
+printf '%s' "$OUT" | grep -q 'was not running' && ok "message says it was not running" || bad "message says it was not running" "out=$OUT"
+first=$(grep -m1 -E '^(osascript|open)' "$S/log")
+case $first in open*) ok "not running: no osascript before open (it would launch Chrome)" ;;
+  *) bad "not running: no osascript before open (it would launch Chrome)" "first: $first" ;; esac
+state Darwin 1 0 ok slow; run "" "$(call $NAV)"
+expect "window appears after a second: waits for it" 1 context 4
+[ "$(grep -c '^osascript' "$S/log")" -ge 3 ] && ok "polled the window count while waiting" || bad "polled the window count while waiting" "log: $(tr '\n' '|' < "$S/log")"
+
+echo "== never blocks, never fails"
+state Darwin 1 0 fail ok; run "" "$(call $NAV)"
+expect "osascript refused (Automation): opens without waiting, silent" 1 none 1
+state Darwin 1 0 hang ok; run "" "$(call $NAV)"
+expect "osascript hangs: gives up after CHROME_WINDOW_ASK, opens, silent" 1 none 3
+state Darwin 0 0 ok fail; run "" "$(call $NAV)"
+expect "Chrome not installed: open fails, silent" 1 none 1
+state Darwin 1 0 ok nowindow; run "" "$(call $NAV)"
+expect "no window ever appears: gives up after CHROME_WINDOW_WAIT" 1 context 5
+state Darwin 1 0 ok ok; run "" ""
+expect "empty input" 0 none 1
+state Darwin 1 0 ok ok; run "" "not json"
+expect "input that is not JSON" 0 none 1
+
+echo
+echo "$PASS passed, $FAIL failed"
+[ $FAIL = 0 ]
