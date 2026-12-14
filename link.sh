@@ -39,7 +39,9 @@ for u in $LINKS; do
   if [ ! -e "$src" ]; then
     case " $OPTIONAL " in
       *" $u "*) [ -e "$dst" ] || [ -L "$dst" ] || continue
-        echo "LOCAL     $u is missing, but $dst exists: move it to $src, then link it"; bad=1; continue ;;
+        if [ -L "$dst" ]; then echo "OTHERLINK $dst (links elsewhere; this checkout has no $u)"
+        else echo "LOCAL     $u is missing, but $dst is a file: move it to $src, then link it"; fi
+        bad=1; continue ;;
     esac
     echo "LOCAL     $u is missing: copy $u.example and fill it in"; bad=1; continue
   fi

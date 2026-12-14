@@ -29,7 +29,8 @@
 #                           gh api writes to one (GraphQL mutations while any is allowlisted); git push (ref
 #                           names, and the messages, added lines and added paths of commits not yet on that
 #                           remote). Whole words, any case. Text the hook cannot read (from $(...), a pipe,
-#                           a file written in the same command) is refused for an allowlisted repo
+#                           a file the same command writes; a push after a commit or checkout in the same
+#                           command) is refused for an allowlisted repo
 # Everything else (plain pushes, PRs, merges in non-allowlisted repos) is allowed: it is undone by a revert.
 #
 # Config (one entry per line; `~` allowed; blank and `#` lines ignored):
@@ -680,7 +681,7 @@ api_repo_hit() {
 }
 
 # ---------------------------------------------------------------- rule 7 private
-PRIV_LOADED= PRIV_PAT=
+PRIV_LOADED= PRIV_PAT= R7_GITW=   # R7_GITW: a git command run earlier in this command that changes commits or branches
 priv_load() {  # reads the private list once -> PRIV_PAT, one word or phrase per line; empty if none
   local line
   [ -n "$PRIV_LOADED" ] && return
@@ -710,20 +711,62 @@ priv_target() {
 }
 
 # r7_unknown TEXT -> 0 if TEXT holds what the hook cannot know: a command substitution, or a variable
-# the command assigns ($B after B=$(cat f)); 2 instead, in the first pass, if the second pass, which
-# reads variables set to literal text, will run and may know it. Other $NAME is taken as written.
+# the command assigns a value the hook cannot read ($B after B=$(cat f)); 2 instead, in the first pass,
+# if the second pass, which reads variables, will run. Any other $NAME is taken as written.
 r7_unknown() {
   local t=$1 n re='\$\{?([A-Za-z_][A-Za-z0-9_]*)'
   case $t in *"$UNK"*) return 0 ;; esac
+  [[ $t =~ $re ]] || return 1
+  if [ -z "$VPASS" ]; then
+    [[ $CMD == *[A-Za-z0-9_]=*'$'* ]] && return 2
+    return 1
+  fi
   while [[ $t =~ $re ]]; do
     n=${BASH_REMATCH[1]}
     t=${t#*"${BASH_REMATCH[0]}"}
-    if [[ $CMD =~ (^|[^A-Za-z0-9_])$n= ]]; then
-      [ -z "$VPASS" ] && [[ $CMD == *[A-Za-z0-9_]=*'$'* ]] && return 2
-      return 0
-    fi
+    case $VARS in *"$NL$n="*) var "$n" || return 0 ;; esac
   done
   return 1
+}
+# r7_rewritten WORD -> 0 if the file WORD names may be written by the same command: the command
+# names it (its file name, or the variable WORD is) more than once. The hook reads files as they
+# were before the command ran.
+r7_rewritten() {
+  local t=$1 k n rest
+  case $t in
+    '$'[A-Za-z_]*|'${'[A-Za-z_]*'}')   # count $NAME and ${NAME}
+      k=${t#'$'}; k=${k#'{'}; k=${k%'}'}
+      rest=${CMD//"\${$k}"/}; n=$(( (${#CMD} - ${#rest}) / (${#k} + 3) ))
+      t=${rest//"\$$k"/}; n=$(( n + (${#rest} - ${#t}) / (${#k} + 1) )) ;;
+    *) k=${t##*/}; [ -n "$k" ] || return 1; rest=${CMD//"$k"/}; n=$(( (${#CMD} - ${#rest}) / ${#k} )) ;;
+  esac
+  [ $n -ge 2 ]
+}
+# r7_stdin FD -> 0 and appends to txt what FD holds, if a heredoc or here-string gives it; marks unk
+# if that text runs commands ($(...) or `...` in an unquoted heredoc) or names an unknown variable
+r7_stdin() {
+  local b=${IN[$1]}
+  [ -n "$b" ] || return 1
+  txt=$txt$b$NL
+  if [ "${IQ[$1]}" != 1 ]; then
+    case $b in *'$('*|*'`'*) unk=1 ;; esac
+    r7_unknown "$b"; [ $? = 0 ] && unk=1
+  fi
+  return 0
+}
+# r7_file WORD -> appends to txt the file WORD names, or marks unk if the hook cannot read it as the
+# command will find it; 2 if it waits for the second pass
+r7_file() {
+  local t=$1 rc
+  if [ "$t" = - ]; then r7_stdin 0 || unk=1; return 0; fi
+  if [ -z "$VPASS" ] && r7_rewritten "$t"; then unk=1; return 0; fi
+  r7_unknown "$t"; rc=$?
+  case $rc in 0) unk=1; return 0 ;; 2) return 2 ;; esac
+  literal "$t" || { unk=1; return 0; }
+  resolve "$EXP" "$CURDIR"
+  if fdpath "$RES"; then r7_stdin "$FDN" || unk=1; return 0; fi
+  if [ -f "$RES" ] && [ -r "$RES" ]; then txt=$txt$(head -c 1048576 "$RES" 2>/dev/null)$NL; else unk=1; fi
+  return 0
 }
 
 # r7_gh ARGS... -> rule 7 on gh commands that post text: pr/issue create/edit/comment/close/reopen,
@@ -733,14 +776,14 @@ r7_unknown() {
 # command) is refused for an allowlisted repository; a variable set to literal text is read in the
 # second pass, where words arrive expanded, so the first pass leaves it to that pass.
 r7_gh() {
-  local t nx= tg= emp= cl k ch txt= f= rc unk=0 u2
+  local t nx= tg= emp= cl k ch txt= f= rc unk=0 defer=0
   local u="^([Hh][Tt][Tt][Pp][Ss]?://[^/]+|[^/]*$UNK[^/]*)/([^/]+/[^/]+|[^/]*$UNK[^/]*)/(pull|issues)/[0-9$UNK]"
   priv_load
   [ -n "$PRIV_PAT" ] || return
   for t; do
     if [ "$nx" != F ]; then
       txt=$txt$t$NL
-      r7_unknown "$t"; case $? in 0) unk=1 ;; 2) return ;; esac
+      r7_unknown "$t"; case $? in 0) unk=1 ;; 2) defer=1 ;; esac
     fi
     case $nx in
       R) tg=$tg$t$NL; [ -n "$t" ] || emp=1; nx=; continue ;;
@@ -778,17 +821,12 @@ r7_gh() {
   fi
   while IFS= read -r t; do
     [ -n "$t" ] || continue
-    if [ "$t" = - ]; then
-      if [ -n "${IN[0]}" ]; then txt=$txt${IN[0]}$NL; r7_unknown "${IN[0]}" && unk=1; else unk=1; fi
-      continue
-    fi
-    r7_unknown "$t"; case $? in 0) unk=1; continue ;; 2) return ;; esac
-    literal "$t" || { unk=1; continue; }
-    resolve "$EXP" "$CURDIR"
-    if [ -f "$RES" ] && [ -r "$RES" ]; then txt=$txt$(head -c 1048576 "$RES" 2>/dev/null)$NL; else unk=1; fi
+    r7_file "$t" || defer=1
   done <<EOF
 $f
 EOF
+  # a variable the second pass may read: leave it all to that pass, unless already unreadable
+  [ $defer = 1 ] && [ $unk = 0 ] && return
   # which repository: -R, a pull request or issue URL, else gh's default; an empty -R means the default
   rc=1
   case $tg in *[!$NL]*) ;; *) emp=1 ;; esac
@@ -819,8 +857,8 @@ r7_api() {
   [ "$1" = 1 ] && return
   priv_load
   [ -n "$PRIV_PAT" ] || return
-  r7_unknown "$txt"; case $? in 0) unk=1 ;; 2) return ;; esac
-  [ "$1" = 2 ] && [ -z "$VPASS" ] && [[ $CMD == *[A-Za-z0-9_]=*'$'* ]] && return
+  r7_unknown "$txt"; case $? in 0) unk=1 ;; 2) [ $unk = 1 ] || return ;; esac
+  [ $unk = 0 ] && [ "$1" = 2 ] && [ -z "$VPASS" ] && [[ $CMD == *[A-Za-z0-9_]=*'$'* ]] && return
   r7_post "$1" "gh api"
 }
 
@@ -834,6 +872,10 @@ r7_push() {
   priv_load
   [ -n "$PRIV_PAT" ] || return
   [ $dflag = 1 ] && return
+  if [ -n "$R7_GITW" ]; then
+    deny 7 "git push from allowlisted (public) repo $RI_TOP after git $R7_GITW in the same command: the hook reads what a push sends before the command runs, while the user keeps a private list ($PRIV_FILE); run the push as its own command"
+    return
+  fi
   for ((k = 0; k < ns; k++)); do
     s=${srcs[k]}
     [ -n "$s" ] || continue
@@ -1524,7 +1566,9 @@ gh_api() {
   m=$(printf '%s' "$m" | tr '[:lower:]' '[:upper:]')
   [ -n "$m" ] || { [ $f = 1 ] && m=POST || m=GET; }
   case $m in GET|HEAD) return ;; esac
-  if [[ $ep =~ ^repos/([^/]+)/([^/]+)(/|$) ]]; then api_repo_hit "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; r7_api $?
+  priv_load
+  if [ -z "$PRIV_PAT" ]; then :
+  elif [[ $ep =~ ^repos/([^/]+)/([^/]+)(/|$) ]]; then api_repo_hit "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; r7_api $?
   else case $ep in *"$UNK"*|'') r7_api 2 ;; esac
   fi
   case $ep in
@@ -1566,14 +1610,7 @@ gh_api_text() {  # gh_api_text f|F|i VALUE -> appends VALUE to txt, or the file 
   esac
   txt=$txt$2$NL
   [ -n "$p" ] || return 0
-  if [ "$p" = - ]; then   # stdin: a heredoc or here-string is known, anything else is not
-    if [ -n "${IN[0]}" ]; then txt=$txt${IN[0]}$NL; else unk=1; fi
-    return 0
-  fi
-  r7_unknown "$p" && { unk=1; return 0; }
-  resolve "$p" "$CURDIR"
-  case $RES in *"$UNK"*) unk=1; return 0 ;; esac
-  if [ -f "$RES" ] && [ -r "$RES" ]; then txt=$txt$(head -c 1048576 "$RES" 2>/dev/null)$NL; else unk=1; fi
+  r7_file "$p"
   return 0
 }
 
@@ -1719,6 +1756,10 @@ do_git() {  # do_git LEVEL ARGS-after-git...
   done
   [ $# -gt 0 ] || return
   sub=$1; shift
+  case $sub in
+    commit|merge|rebase|cherry-pick|am|pull|revert|reset|checkout|switch|update-ref) R7_GITW=$sub ;;
+    branch) nonopt "" "$@"; [ ${#NO[@]} -gt 0 ] && R7_GITW=$sub ;;
+  esac
   case $sub in
     commit) r3_commit "$@"; r1_commit "$gd" ;;
     push) r12_push "$gd" "$@" ;;
@@ -1894,7 +1935,7 @@ process_segs() {  # process_segs FIRST END LEVEL
   # EIN: heredoc text by fd, from the command this is nested in and from `exec 3<<EOF`
   for fd in "${!IN[@]}"; do [ "${IN[fd]}" = "$SKIPB" ] || EIN[fd]=${IN[fd]}; done
   SKIPB=
-  local -a IN   # the same for the segment at hand
+  local -a IN IQ   # the same for the segment at hand; IQ: 1 if its heredoc's delimiter is quoted
   while [ $si -lt $se ]; do
     k=${SS[si]} b=${SE[si]}
     si=$((si+1))
@@ -1905,7 +1946,7 @@ process_segs() {  # process_segs FIRST END LEVEL
         "$OPC)") if [ $DSN -gt 0 ]; then DSN=$((DSN-1)); DIRS=${DST[DSN]} LIN=${DSTL[DSN]} VARS=${DSTV[DSN]}; fi; continue ;;
       esac
     fi
-    w=(); W=(); own=(); IN=(); ex=0
+    w=(); W=(); own=(); IN=(); IQ=(); ex=0
     for fd in "${!EIN[@]}"; do IN[fd]=${EIN[fd]}; done
     while [ $k -lt $b ]; do
       t=${T[k]}; k=$((k+1))
@@ -1919,7 +1960,8 @@ process_segs() {  # process_segs FIRST END LEVEL
           case $op in
             '>'|'>>'|'>|'|'&>'|'&>>'|'<>') W[${#W[@]}]=$nx ;;
             '>&') case $nx in -|*[!0-9]*) [ "$nx" != - ] && W[${#W[@]}]=$nx ;; esac ;;
-            '<<') IN[fd]=${HB[k-1]}; own[${#own[@]}]=${HB[k-1]} ;;
+            '<<') IN[fd]=${HB[k-1]}; own[${#own[@]}]=${HB[k-1]}; IQ[fd]=0
+              case $CMD in *"<<'$nx'"*|*"<< '$nx'"*|*"<<-'$nx'"*|*"<<\"$nx\""*|*"<< \"$nx\""*|*"<<-\"$nx\""*|*"<<\\$nx"*) IQ[fd]=1 ;; esac ;;
             '<<<') IN[fd]=$nx; own[${#own[@]}]=$nx ;;
             '<') if fdpath "$nx"; then IN[fd]=${IN[FDN]}; else IN[fd]=; fi ;;
           esac
@@ -2019,7 +2061,7 @@ if tokenize "$CMD"; then
   NS0=$NS NT0=$NT QL0=$QL QU0=$QU QD0=$QD
   process_segs 0 "$NS0" 0
   if [ -z "$DENY_N" ] && [[ $CMD == *[A-Za-z0-9_]=*'$'* ]]; then
-    VPASS=1 LIN=$BASE DIRS=$BASE CURDIR=$BASE DSN=0 SKIPB= NINH=0 GITCMDS=0 OTHERDIR=
+    VPASS=1 LIN=$BASE DIRS=$BASE CURDIR=$BASE DSN=0 SKIPB= NINH=0 GITCMDS=0 OTHERDIR= R7_GITW=
     process_segs 0 "$NS0" 0
   fi
 fi

@@ -1426,6 +1426,44 @@ printf 'the quokka plan\n' > "$T/clean-wt/b2.md"; q git -C "$T/clean-wt" add b2.
 q git -C "$T/clean-wt" push private b2
 run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push -u origin b2')"
 q git -C "$T/clean-wt" checkout -q priv-clean
+# a commit or branch made earlier in the same command: the push cannot be read
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git commit --allow-empty -m x && git push -u origin HEAD')"
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git checkout -b new-one && git push -u origin HEAD')"
+run_case allow "" Bash "$T/clean-wt" "$(sh_ 'git status && git branch --show-current && git push -u origin priv-clean')"
+# a body file the same command writes is read as it was: refused
+run_case deny 7 Bash "$R" "$(sh_ "printf 'x\n' > $T/body-ok.md && gh pr create --title x --body-file $T/body-ok.md")"
+run_case deny 7 Bash "$R" "$(sh_ "cat > $T/body-ok.md <<'EOF'
+x
+EOF
+gh pr create --title x --body-file $T/body-ok.md")"
+run_case deny 7 Bash "$R" "$(sh_ "B=$T/body-ok.md; printf x > \"\$B\"; gh pr edit 3 --body-file \"\$B\"")"
+run_case deny 7 Bash "$R" "$(sh_ "printf x > $T/body-ok.md; gh api repos/{owner}/{repo}/issues/1/comments -F body=@$T/body-ok.md")"
+# shell code quoted in a body is text, not something to run
+run_case allow "" Bash "$R" "$(sh_ "gh pr create --title x --body-file - <<'EOF'
+Fixed: \`B=\$(mktemp); gh pr edit 3 --body-file \"\$B\"\` is now refused. Set \`R=\$HOME/x\`, then \`ls \$R\`.
+EOF")"
+run_case allow "" Bash "$R" "$(sh_ "gh pr comment 3 --body 'Run PATH=\$PATH:/x make'")"
+run_case allow "" Bash "$R" "$(sh_ 'gh api repos/{owner}/{repo}/pulls/3/comments -f body=Fixed -f commit_id="$commit_id"')"
+run_case allow "" Bash "$R" "$(sh_ "gh api repos/{owner}/{repo}/issues/1/comments --input - <<'EOF'
+{\"body\": \"use X=\$(date); echo \$X\"}
+EOF")"
+run_case deny 7 Bash "$R" "$(sh_ "gh pr create --title x --body-file - <<EOF
+summary \$(cat $T/body-ok.md)
+EOF")"
+run_case deny 7 Bash "$R" "$(sh_ "gh pr create --title x --body-file - <<EOF
+summary \`cat $T/body-ok.md\`
+EOF")"
+run_case deny 7 Bash "$R" "$(sh_ "gh api repos/{owner}/{repo}/issues/1/comments --input - <<EOF
+{\"body\": \"\$(cat $T/body-ok.md)\"}
+EOF")"
+# /dev/stdin is what the command gives gh, not the hook's own input
+run_case deny 7 Bash "$R" "$(sh_ "cat $T/body-ok.md | gh pr comment 3 --body-file /dev/stdin")"
+run_case deny 7 Bash "$R" "$(sh_ "gh pr comment 3 --body-file /dev/stdin <<'EOF'
+the quokka plan
+EOF")"
+run_case allow "" Bash "$R" "$(sh_ "gh pr comment 3 --body-file /dev/fd/0 <<'EOF'
+nothing private
+EOF")"
 printf '# none\n\n' > "$GIT_POLICY_PRIVATE"
 run_case allow "" Bash "$T/priv-wt" "$(sh_ 'git push origin HEAD')"
 run_case allow "" Bash "$R" "$(sh_ 'gh pr create --title x --body "quokka"')"
