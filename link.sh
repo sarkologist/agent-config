@@ -8,8 +8,8 @@
 # path never goes missing. Anything that differs is left alone: copy the live file into the
 # repo, review, commit.
 #
-# Machine-specific files (they name this machine's folders) are not tracked: git-policy.repos,
-# git-policy.immutable, shared/targets, codex/hooks.json, reference/claude-settings.json. Each has a
+# Machine-specific files (they name this machine's folders, or private words) are not tracked:
+# git-policy.repos, git-policy.immutable, git-policy.private, shared/targets, codex/hooks.json, reference/claude-settings.json. Each has a
 # tracked *.example; copy it to the plain name and fill in your own paths.
 #
 # Which readers follow symlinks (tested 2026-12-02, Claude Code desktop, codex-cli 0.167):
@@ -23,7 +23,7 @@
 set -u
 R=$(cd "$(dirname "$0")" && pwd)
 LINKS="claude/CLAUDE.md claude/hooks/git-policy.sh claude/hooks/git-policy-test.sh
-claude/hooks/git-policy.repos claude/hooks/git-policy.immutable
+claude/hooks/git-policy.repos claude/hooks/git-policy.immutable claude/hooks/git-policy.private
 claude/hooks/checkout-lease.sh claude/hooks/checkout-lease-test.sh claude/hooks/agent-feedback.sh
 claude/hooks/test-slot.sh claude/hooks/test-slot-test.sh claude/skills/test-slot
 codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards"
