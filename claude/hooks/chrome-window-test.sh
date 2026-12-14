@@ -15,8 +15,9 @@ export STUB=$S CHROME_WINDOW_WAIT=2 CHROME_WINDOW_ASK=1
 
 # State: $S/os (uname output), $S/running (exists while "Chrome" runs), $S/windows (count),
 # $S/ask (ok|fail|hang), $S/open (ok|fail|nowindow|slow), $S/front (pid of the front app; Chrome is
-# 222), $S/steal or $S/switch (exists: open brings Chrome, or app 300, to the front); calls are
-# appended to $S/log.
+# 222), $S/steal or $S/switch (exists: open brings Chrome, or app 300, to the front), $S/latesteal
+# (Chrome takes the front half a second after open), $S/jxahang (the JXA activate call hangs);
+# calls are appended to $S/log.
 cat > "$B/uname" <<'EOF'
 #!/bin/sh
 cat "$STUB/os"
@@ -30,6 +31,7 @@ cat > "$B/osascript" <<'EOF'
 #!/bin/sh
 echo "osascript $*" >> "$STUB/log"
 if [ "$1 $2" = "-l JavaScript" ]; then
+  [ -e "$STUB/jxahang" ] && exec sleep 30
   pid=$(printf '%s' "$4" | sed -n 's/.*ProcessIdentifier(\([0-9]*\)).*/\1/p')
   echo "activate $pid" >> "$STUB/log"; echo "$pid" > "$STUB/front"; echo true; exit 0
 fi
@@ -50,6 +52,7 @@ case $(cat "$STUB/open") in
 esac
 [ -e "$STUB/steal" ] && echo 222 > "$STUB/front"
 [ -e "$STUB/switch" ] && echo 300 > "$STUB/front"
+[ -e "$STUB/latesteal" ] && ( sleep 0.5; echo 222 > "$STUB/front" ) >/dev/null 2>&1 &
 exit 0
 EOF
 cat > "$B/lsappinfo" <<'EOF'
@@ -144,6 +147,14 @@ state Darwin 1 0 ok ok; run "" "$(call $NAV)"
 state Darwin 1 0 ok ok; touch "$S/switch"; run "" "$(call $NAV)"
 ! grep -q '^activate' "$S/log" && front_is 300 && ok "user switched to another app meanwhile: left alone" \
   || bad "user switched to another app meanwhile: left alone" "log: $(logline)"
+state Darwin 1 0 ok ok; touch "$S/latesteal"; run "" "$(call $NAV)"
+grep -qx 'activate 100' "$S/log" && front_is 100 && ok "Chrome takes the front after the first check: second check gives it back" \
+  || bad "Chrome takes the front after the first check: second check gives it back" "front=$(cat "$S/front")" "log: $(logline)"
+state Darwin 1 0 ok ok; echo 222 > "$S/front"; touch "$S/steal"; run "" "$(call $NAV)"
+! grep -q '^activate' "$S/log" && front_is 222 && ok "user was already in Chrome: left alone" \
+  || bad "user was already in Chrome: left alone" "log: $(logline)"
+state Darwin 1 0 ok ok; touch "$S/steal" "$S/jxahang"; run "" "$(call $NAV)"
+expect "activating the previous app hangs: gives up, still answers" 1 context 6
 state Darwin 1 0 ok ok; : > "$S/front"; run "" "$(call $NAV)"
 expect "front app unknown (lsappinfo fails): opens" 1 context 4
 ! grep -q '^activate' "$S/log" && ok "front app unknown: activates nothing" || bad "front app unknown: activates nothing" "log: $(logline)"

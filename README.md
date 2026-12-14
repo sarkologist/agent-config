@@ -30,8 +30,8 @@ under, the rules they share, and the checks that keep the setup honest.
   got, with a button to dismiss that until the branch moves on. 21 tests.
 - **`chrome-window.sh`** opens Chrome in the background before a Claude in Chrome call when Chrome
   has no window open, or is not running, since the extension then reports "not connected". It never
-  blocks the call, and gives the front back if Chrome takes it (about half a second in front). 31 tests,
-  against a stand-in Chrome; tested on the real one.
+  blocks the call, and usually gives the front back if Chrome takes it (about a second in front).
+  34 tests, against a stand-in Chrome; tested on the real one.
 - **Agent feedback** collects what agents run into, so rules and the harness improve from what they
   hit instead of what I guess. Hooks log every refusal; agents log rules that were unclear, conflicting
   or bent, and harness gaps, with one command (`agent-feedback.sh`); a weekly scan of the transcripts
