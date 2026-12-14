@@ -22,14 +22,14 @@ EOF
 cat > "$B/pgrep" <<'EOF'
 #!/bin/sh
 echo "pgrep $*" >> "$STUB/log"
-[ "$1 $2" = "-x Google Chrome" ] && [ -e "$STUB/running" ]
+[ "$*" = "-x -U $(id -u) Google Chrome" ] && [ -e "$STUB/running" ]
 EOF
 cat > "$B/osascript" <<'EOF'
 #!/bin/sh
 echo "osascript $*" >> "$STUB/log"
 case $(cat "$STUB/ask") in
   fail) echo "execution error: Not authorized to send Apple events to Google Chrome. (-1743)" >&2; exit 1 ;;
-  hang) sleep 30 ;;
+  hang) exec sleep 30 ;;
 esac
 cat "$STUB/windows"
 EOF
@@ -110,9 +110,9 @@ expect "window appears after a second: waits for it" 1 context 4
 
 echo "== never blocks, never fails"
 state Darwin 1 0 fail ok; run "" "$(call $NAV)"
-expect "osascript refused (Automation): opens without waiting, silent" 1 none 1
+expect "osascript refused (Automation): does not open (a reopen raises Chrome), silent" 0 none 1
 state Darwin 1 0 hang ok; run "" "$(call $NAV)"
-expect "osascript hangs: gives up after CHROME_WINDOW_ASK, opens, silent" 1 none 3
+expect "osascript hangs: gives up after CHROME_WINDOW_ASK, does not open, silent" 0 none 3
 state Darwin 0 0 ok fail; run "" "$(call $NAV)"
 expect "Chrome not installed: open fails, silent" 1 none 1
 state Darwin 1 0 ok nowindow; run "" "$(call $NAV)"

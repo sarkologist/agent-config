@@ -4,15 +4,16 @@
 # Claude in Chrome reports "not connected" while Chrome runs with no window open (seen many times;
 # observed 2026-12-14: windows 0, every call "not connected"; `open -g -a "Google Chrome"` made a
 # window, the next call still failed, the one after connected). So before such a call: if Chrome has
-# no window, or is not running, open it in the background (`open -g`: no focus taken), wait a few
-# seconds for a window, and tell the agent to retry once if this call still says "not connected".
+# no window, or is not running, open it with `open -g` (LaunchServices does not activate it, but
+# Chrome may still bring the window it creates to the front), wait a few seconds for a window, and
+# tell the agent to retry once if this call still says "not connected".
 #
 # Never blocks or fails the call: always exits 0, prints nothing unless it opened Chrome.
 # Window count comes from AppleScript, which needs the Automation permission for Chrome (granted to
 # the app Claude Code runs under). If osascript errors or hangs (permission refused, a pending
-# prompt) while Chrome runs, the count is unknown: the hook then runs `open -g` without waiting and
-# says nothing, since on a Chrome that has a window that only sends a reopen event, which changes
-# nothing visible, and it would otherwise slow every call.
+# prompt) while Chrome runs, the count is unknown and the hook does nothing: Chrome handles the
+# reopen event that `open` sends to a running Chrome by raising its windows and taking focus, which
+# on every call would cost more than the rare windowless case it fixes.
 #
 # Registration: reference/claude-settings.example.json, matcher "mcp__claude-in-chrome__.*".
 # Env (for tests): CHROME_WINDOW_APP (default "Google Chrome"), CHROME_WINDOW_WAIT (seconds to wait
@@ -27,7 +28,7 @@ printf '%s' "$input" | grep -Eq '"tool_name"[[:space:]]*:[[:space:]]*"mcp__claud
 [ "$(uname 2>/dev/null)" = Darwin ] || exit 0
 
 # windows: print Chrome's window count, or nothing if osascript fails or takes longer than $ASK.
-# Only call it while Chrome runs: `tell application` would launch it.
+# Only call it while this user's Chrome runs: `tell application` would launch it.
 windows() {
   local out=$TMPDIR_/n pid i=0
   : > "$out"
@@ -45,10 +46,11 @@ TMPDIR_=$(mktemp -d "${TMPDIR:-/tmp}/chrome-window.XXXXXX" 2>/dev/null) || exit 
 trap 'rm -rf "$TMPDIR_"' EXIT
 
 running=0
-pgrep -x "$APP" >/dev/null 2>&1 && running=1
+ME=$(id -u)
+pgrep -x -U "$ME" "$APP" >/dev/null 2>&1 && running=1
 if [ $running = 1 ]; then
   n=$(windows)
-  [ -z "$n" ] && { open -g -a "$APP" >/dev/null 2>&1; exit 0; }
+  [ -z "$n" ] && exit 0
   [ "$n" -gt 0 ] && exit 0
 fi
 
@@ -57,7 +59,7 @@ open -g -a "$APP" >/dev/null 2>&1 || exit 0
 # Wait for a window (or, if the count cannot be read, for Chrome to run), then a moment more.
 end=$((SECONDS + WAIT)) seen=0
 while [ $SECONDS -lt $end ]; do
-  if pgrep -x "$APP" >/dev/null 2>&1; then
+  if pgrep -x -U "$ME" "$APP" >/dev/null 2>&1; then
     n=$(windows)
     if [ -z "$n" ] || [ "$n" -gt 0 ]; then seen=1; break; fi
   fi
