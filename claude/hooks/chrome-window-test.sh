@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # chrome-window-test.sh: self-contained tests for chrome-window.sh. Chrome is a stand-in: uname,
-# pgrep, osascript and open are stubs on PATH whose state lives under ${TMPDIR:-/tmp}, so no real
-# Chrome window is opened, closed or counted. Exits 1 if any case fails.
+# pgrep, osascript, open and lsappinfo are stubs on PATH whose state lives under ${TMPDIR:-/tmp}, so
+# no real Chrome window is opened, closed or counted, and no app is activated. Exits 1 if any case fails.
 # The hook runs under CHROME_WINDOW_TEST_SHELL (default /bin/bash, i.e. bash 3.2 on macOS).
 
 HOOK=$(cd "$(dirname "$0")" && pwd)/chrome-window.sh
@@ -14,7 +14,9 @@ mkdir -p "$B" "$S"
 export STUB=$S CHROME_WINDOW_WAIT=2 CHROME_WINDOW_ASK=1
 
 # State: $S/os (uname output), $S/running (exists while "Chrome" runs), $S/windows (count),
-# $S/ask (ok|fail|hang), $S/open (ok|fail|nowindow|slow); calls are appended to $S/log.
+# $S/ask (ok|fail|hang), $S/open (ok|fail|nowindow|slow), $S/front (pid of the front app; Chrome is
+# 222), $S/steal or $S/switch (exists: open brings Chrome, or app 300, to the front); calls are
+# appended to $S/log.
 cat > "$B/uname" <<'EOF'
 #!/bin/sh
 cat "$STUB/os"
@@ -22,11 +24,15 @@ EOF
 cat > "$B/pgrep" <<'EOF'
 #!/bin/sh
 echo "pgrep $*" >> "$STUB/log"
-[ "$*" = "-x -U $(id -u) Google Chrome" ] && [ -e "$STUB/running" ]
+[ "$*" = "-x -U $(id -u) Google Chrome" ] && [ -e "$STUB/running" ] && echo 222
 EOF
 cat > "$B/osascript" <<'EOF'
 #!/bin/sh
 echo "osascript $*" >> "$STUB/log"
+if [ "$1 $2" = "-l JavaScript" ]; then
+  pid=$(printf '%s' "$4" | sed -n 's/.*ProcessIdentifier(\([0-9]*\)).*/\1/p')
+  echo "activate $pid" >> "$STUB/log"; echo "$pid" > "$STUB/front"; echo true; exit 0
+fi
 case $(cat "$STUB/ask") in
   fail) echo "execution error: Not authorized to send Apple events to Google Chrome. (-1743)" >&2; exit 1 ;;
   hang) exec sleep 30 ;;
@@ -42,6 +48,17 @@ case $(cat "$STUB/open") in
   slow) touch "$STUB/running"; ( sleep 1; echo 1 > "$STUB/windows" ) >/dev/null 2>&1 & ;;
   *) touch "$STUB/running"; echo 1 > "$STUB/windows" ;;
 esac
+[ -e "$STUB/steal" ] && echo 222 > "$STUB/front"
+[ -e "$STUB/switch" ] && echo 300 > "$STUB/front"
+exit 0
+EOF
+cat > "$B/lsappinfo" <<'EOF'
+#!/bin/sh
+[ -s "$STUB/front" ] || exit 1
+case $1 in
+  front) echo "ASN:0x0-0x1:" ;;
+  info) printf '    pid = %s !cgsConnection\n' "$(cat "$STUB/front")" ;;
+esac
 EOF
 chmod +x "$B"/*
 export PATH="$B:$PATH"
@@ -51,7 +68,10 @@ state() {
   rm -f "$S"/*
   echo "$1" > "$S/os"; [ "$2" = 1 ] && touch "$S/running"
   echo "$3" > "$S/windows"; echo "$4" > "$S/ask"; echo "$5" > "$S/open"; : > "$S/log"
+  echo 100 > "$S/front"
 }
+front_is() { [ "$(cat "$S/front")" = "$1" ]; }
+logline() { tr '\n' '|' < "$S/log"; }
 call() { jq -nc --arg t "$1" '{hook_event_name:"PreToolUse",session_id:"s",tool_name:$t,tool_input:{}}'; }
 NAV=mcp__claude-in-chrome__navigate
 
@@ -110,6 +130,23 @@ expect "window appears after a second: waits for it" 1 context 4
 [ "$SECS" -ge 1 ] && ok "did not return before the window appeared" || bad "did not return before the window appeared" "took ${SECS}s"
 state Darwin 1 0 ok ok; CHROME_WINDOW_WAIT=10 run "" "$(call $NAV)"
 expect "window there at once: does not wait out CHROME_WINDOW_WAIT" 1 context 3
+
+echo "== focus"
+state Darwin 1 0 ok ok; touch "$S/steal"; run "" "$(call $NAV)"
+expect "Chrome takes the front: opens it" 1 context 4
+grep -qx 'activate 100' "$S/log" && front_is 100 && ok "gives the front back to the app that had it" \
+  || bad "gives the front back to the app that had it" "front=$(cat "$S/front")" "log: $(logline)"
+state Darwin 0 0 ok ok; touch "$S/steal"; run "" "$(call $NAV)"
+grep -qx 'activate 100' "$S/log" && front_is 100 && ok "not running, Chrome takes the front: gives it back" \
+  || bad "not running, Chrome takes the front: gives it back" "front=$(cat "$S/front")" "log: $(logline)"
+state Darwin 1 0 ok ok; run "" "$(call $NAV)"
+! grep -q '^activate' "$S/log" && ok "Chrome stays behind: activates nothing" || bad "Chrome stays behind: activates nothing" "log: $(logline)"
+state Darwin 1 0 ok ok; touch "$S/switch"; run "" "$(call $NAV)"
+! grep -q '^activate' "$S/log" && front_is 300 && ok "user switched to another app meanwhile: left alone" \
+  || bad "user switched to another app meanwhile: left alone" "log: $(logline)"
+state Darwin 1 0 ok ok; : > "$S/front"; run "" "$(call $NAV)"
+expect "front app unknown (lsappinfo fails): opens" 1 context 4
+! grep -q '^activate' "$S/log" && ok "front app unknown: activates nothing" || bad "front app unknown: activates nothing" "log: $(logline)"
 
 echo "== never blocks, never fails"
 state Darwin 1 0 fail ok; run "" "$(call $NAV)"

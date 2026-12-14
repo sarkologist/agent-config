@@ -4,9 +4,14 @@
 # Claude in Chrome reports "not connected" while Chrome runs with no window open (seen many times;
 # observed 2026-12-14: windows 0, every call "not connected"; `open -g -a "Google Chrome"` made a
 # window, the next call still failed, the one after connected). So before such a call: if Chrome has
-# no window, or is not running, open it with `open -g` (LaunchServices does not activate it, but
-# Chrome may still bring the window it creates to the front), wait a few seconds for a window, and
-# tell the agent to retry once if this call still says "not connected".
+# no window, or is not running, open it with `open -g`, wait a few seconds for a window, and tell
+# the agent to retry once if this call still says "not connected".
+#
+# Focus: `open -g` keeps LaunchServices from activating Chrome, but Chrome activates itself when it
+# shows the window it creates (tested 2026-12-14). So the hook notes the front app before `open` and,
+# if Chrome is in front afterwards, activates that app again through AppKit (NSRunningApplication,
+# from JXA): no Apple event, so no Automation permission. If the user switched apps meanwhile, it
+# leaves the front alone.
 #
 # Never blocks or fails the call: always exits 0, prints nothing unless it opened Chrome.
 # Window count comes from AppleScript, which needs the Automation permission for Chrome (granted to
@@ -30,19 +35,32 @@ input=$(cat)
 printf '%s' "$input" | grep -Eq '"tool_name"[[:space:]]*:[[:space:]]*"mcp__claude-in-chrome__' || exit 0
 [ "$(uname 2>/dev/null)" = Darwin ] || exit 0
 
+# bounded CMD...: run CMD for at most $ASK seconds; print its output if it succeeded in time.
+bounded() {
+  local out=$TMPDIR_/out pid i=0
+  : > "$out"
+  "$@" > "$out" 2>/dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    [ $i -ge $((ASK * 10)) ] && { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; return 1; }
+    sleep 0.1; i=$((i+1))
+  done
+  wait "$pid" || return 1
+  cat "$out"
+}
+
 # windows: print Chrome's window count, or nothing if osascript fails or takes longer than $ASK.
 # Only call it while this user's Chrome runs: `tell application` would launch it.
 windows() {
-  local out=$TMPDIR_/n pid i=0
-  : > "$out"
-  osascript -e "tell application \"$APP\" to count windows" > "$out" 2>/dev/null &
-  pid=$!
-  while kill -0 "$pid" 2>/dev/null; do
-    [ $i -ge $((ASK * 10)) ] && { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; return; }
-    sleep 0.1; i=$((i+1))
-  done
-  wait "$pid" || return
-  tr -d '[:space:]' < "$out" | grep -E '^[0-9]+$'
+  bounded osascript -e "tell application \"$APP\" to count windows" | tr -d '[:space:]' | grep -E '^[0-9]+$'
+}
+
+# frontpid: print the pid of the front app, or nothing.
+frontpid() {
+  local asn
+  asn=$(bounded lsappinfo front | tr -d '[:space:]')
+  [ -n "$asn" ] || return
+  bounded lsappinfo info -only pid "$asn" | sed -nE 's/.*"?pid"? *= *([0-9]+).*/\1/p' | head -1
 }
 
 TMPDIR_=$(mktemp -d "${TMPDIR:-/tmp}/chrome-window.XXXXXX" 2>/dev/null) || exit 0
@@ -57,6 +75,7 @@ if [ $running = 1 ]; then
   [ "$n" -gt 0 ] && exit 0
 fi
 
+before=$(frontpid)
 open -g -a "$APP" >/dev/null 2>&1 || exit 0
 
 # Wait for a window (or, if the count cannot be read, for Chrome to run), then a moment more.
@@ -68,7 +87,20 @@ while [ $SECONDS -lt $end ]; do
   fi
   sleep 0.25
 done
-[ $seen = 1 ] && sleep 1
+
+# giveback: if Chrome is in front and was not before `open`, activate the app that was.
+giveback() {
+  local now
+  [ -n "$before" ] || return
+  now=$(frontpid)
+  [ -n "$now" ] && [ "$now" != "$before" ] || return
+  pgrep -x -U "$ME" "$APP" 2>/dev/null | grep -qx "$now" || return
+  bounded osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationWithProcessIdentifier($before).activateWithOptions(\$.NSApplicationActivateIgnoringOtherApps)" >/dev/null
+}
+
+# Once the window is up, and again after a moment in case Chrome activates late.
+giveback
+[ $seen = 1 ] && { sleep 1; giveback; }
 
 if [ $running = 1 ]; then what="Chrome was running with no window open"; else what="Chrome was not running"; fi
 msg="$what, so a hook opened it in the background (chrome-window.sh). If this Claude in Chrome call says it is not connected, retry it once or twice before telling the user to fix the extension."
