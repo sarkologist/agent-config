@@ -1366,6 +1366,66 @@ run_case allow "" Bash "$T/priv-wt" "$(sh_ 'git push origin priv-base')"
 q git -C "$T/priv-wt" commit --allow-empty -m "Zephyr: tidy"
 run_case deny 7 Bash "$T/priv-wt" "$(sh_ 'git push origin HEAD')"
 run_case deny 7 Bash "$R" "$(sh_ 'git push origin priv-base:priv-base')"
+# only what gh sends counts, not the rest of the command or a body file's path
+run_case allow "" Bash "$R" "$(sh_ 'git log --grep quokka; gh pr comment 3 --body done')"
+mkdir -p "$T/quokka"; printf 'nothing private\n' > "$T/quokka/body.md"
+run_case allow "" Bash "$R" "$(sh_ "gh pr create --title x --body-file $T/quokka/body.md")"
+run_case allow "" Bash "$R" "$(sh_ "gh pr create --title x --body 'costs \$5, see \$HOME'")"
+# text from $(...), a pipe or a variable assigned one: refused; a variable set to literal text: read
+run_case deny 7 Bash "$R" "$(sh_ "gh pr create --title x --body \"\$(cat $T/body-ok.md)\"")"
+run_case deny 7 Bash "$R" "$(sh_ "B=\$(cat $T/body-ok.md); gh pr create --title x --body \"\$B\"")"
+run_case deny 7 Bash "$R" "$(sh_ "gh pr comment 3 -F - <<< \"\$(cat $T/body-ok.md)\"")"
+run_case deny 7 Bash "$R" "$(sh_ "cat $T/body-ok.md | gh pr comment 3 -F - ; cat <<EOF
+x
+EOF")"
+run_case allow "" Bash "$R" "$(sh_ 'B="nothing private"; gh pr create --title x --body "$B"')"
+run_case deny 7 Bash "$R" "$(sh_ 'B="the quokka"; gh pr create --title x --body "$B"')"
+run_case allow "" Bash "$F" "$(sh_ 'R=bob/x; gh pr comment 3 -R "$R" -b quokka')"
+run_case deny 7 Bash "$F" "$(sh_ 'R=alice/other; gh pr comment 3 -R "$R" -b quokka')"
+# gh api: stdin and files it cannot read are refused too
+run_case deny 7 Bash "$R" "$(sh_ "cat $T/body-ok.md | gh api repos/{owner}/{repo}/issues/1/comments --input -")"
+run_case deny 7 Bash "$R" "$(sh_ "gh api repos/{owner}/{repo}/issues/1/comments -F body=@- < $T/body-ok.md")"
+run_case deny 7 Bash "$R" "$(sh_ 'B=$(mktemp); gh api repos/{owner}/{repo}/issues/1/comments -F body=@"$B"')"
+run_case deny 7 Bash "$R" "$(sh_ "gh api repos/{owner}/{repo}/issues/1/comments -F body=@$T/body-new2.md")"
+run_case allow "" Bash "$R" "$(sh_ "gh api repos/{owner}/{repo}/issues/1/comments --input - <<'EOF'
+{\"body\": \"nothing private\"}
+EOF")"
+run_case deny 7 Bash "$F" "$(sh_ "Q='mutation { addComment(input: {subjectId: \"x\", body: \"quokka\"}) { clientMutationId } }'; gh api graphql -f query=\"\$Q\"")"
+# other gh commands that post text
+run_case deny 7 Bash "$R" "$(sh_ 'gh pr close 3 --comment "the quokka"')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh issue close 3 -c quokka')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh pr reopen 3 --comment quokka')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh repo edit --description "quokka tools"')"
+run_case deny 7 Bash "$F" "$(sh_ 'gh repo edit alice/other --description quokka')"
+run_case allow "" Bash "$F" "$(sh_ 'gh repo edit bob/x --description quokka')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh label create quokka')"
+run_case allow "" Bash "$R" "$(sh_ 'gh pr close 3')"
+run_case allow "" Bash "$R" "$(sh_ 'gh pr create -d -R someone/else --body quokka')"
+# pushes: a variable refspec is read; $(...) is HEAD; a delete checks nothing; names, paths, other remotes
+q git -C "$R" worktree add -b priv-clean "$T/clean-wt" main
+run_case allow "" Bash "$T/priv-wt" "$(sh_ 'BR=priv-clean; git push -u origin "$BR"')"
+run_case deny 7 Bash "$T/priv-wt" "$(sh_ 'BR=priv-base; git push -u origin "$BR"')"
+run_case allow "" Bash "$T/clean-wt" "$(sh_ 'git push -u origin "$(git branch --show-current)"')"
+run_case deny 7 Bash "$T/priv-wt" "$(sh_ 'git push -u origin "$(git branch --show-current)"')"
+q git -C "$R" branch old main
+q git -C "$R" push origin old
+run_case allow "" Bash "$T/priv-wt" "$(sh_ 'git push origin :old')"
+q git -C "$R" worktree add -b quokka-sync "$T/sync-wt" main
+printf 'plain\n' > "$T/sync-wt/notes.md"; q git -C "$T/sync-wt" add notes.md; q git -C "$T/sync-wt" commit -m notes
+run_case deny 7 Bash "$T/sync-wt" "$(sh_ 'git push -u origin HEAD')"
+q git -C "$T/clean-wt" checkout -q -b path-check
+printf 'plain\n' > "$T/clean-wt/zephyr-notes.md"; q git -C "$T/clean-wt" add zephyr-notes.md; q git -C "$T/clean-wt" commit -m notes
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push -u origin path-check')"
+q git -C "$T/clean-wt" checkout -q -b plus-line priv-clean
+printf '++ quokka\n' > "$T/clean-wt/plus.md"; q git -C "$T/clean-wt" add plus.md; q git -C "$T/clean-wt" commit -m plus
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push -u origin plus-line')"
+q git init --bare -b main "$T/private.git"
+q git -C "$R" remote add private "$T/private.git"
+q git -C "$T/clean-wt" checkout -q -b b2 priv-clean
+printf 'the quokka plan\n' > "$T/clean-wt/b2.md"; q git -C "$T/clean-wt" add b2.md; q git -C "$T/clean-wt" commit -m b2
+q git -C "$T/clean-wt" push private b2
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push -u origin b2')"
+q git -C "$T/clean-wt" checkout -q priv-clean
 printf '# none\n\n' > "$GIT_POLICY_PRIVATE"
 run_case allow "" Bash "$T/priv-wt" "$(sh_ 'git push origin HEAD')"
 run_case allow "" Bash "$R" "$(sh_ 'gh pr create --title x --body "quokka"')"

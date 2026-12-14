@@ -24,11 +24,12 @@
 #                           a workflow runs on tags; gh repo delete/rename/edit --visibility/create --public;
 #                           gh release create/edit/delete/upload; gh workflow run
 #   rule 7 private:         publishing a word from the user's private list to an allowlisted (public) repo:
-#                           gh pr/issue create/edit/comment and gh pr review (the whole command, and the file
-#                           --body-file names, which must be readable before the command runs); gh api calls
-#                           that write to one (and GraphQL mutations while any is allowlisted); git push of
-#                           commits not yet on any remote (their messages and added lines). Whole words, any
-#                           case. Text that comes only from elsewhere (a pipe into --body-file -) is missed
+#                           gh pr/issue create/edit/comment/close/reopen, gh pr review, gh repo edit, gh label
+#                           create/edit (their arguments, a heredoc on stdin, the file --body-file names);
+#                           gh api writes to one (GraphQL mutations while any is allowlisted); git push (ref
+#                           names, and the messages, added lines and added paths of commits not yet on that
+#                           remote). Whole words, any case. Text the hook cannot read (from $(...), a pipe,
+#                           a file written in the same command) is refused for an allowlisted repo
 # Everything else (plain pushes, PRs, merges in non-allowlisted repos) is allowed: it is undone by a revert.
 #
 # Config (one entry per line; `~` allowed; blank and `#` lines ignored):
@@ -708,17 +709,39 @@ priv_target() {
   esac
 }
 
-# r7_gh ARGS... -> rule 7 on gh pr/issue create/edit/comment and gh pr review: the whole command (a
-# heredoc body included) and the file --body-file/-F names. A body file must exist when the command
-# starts: one written in the same command, or named by a variable the hook cannot read, is refused.
-# A variable set to literal text earlier in the command is read in the second pass, where words
-# arrive expanded, so the first pass leaves a file named by one to it.
+# r7_unknown TEXT -> 0 if TEXT holds what the hook cannot know: a command substitution, or a variable
+# the command assigns ($B after B=$(cat f)); 2 instead, in the first pass, if the second pass, which
+# reads variables set to literal text, will run and may know it. Other $NAME is taken as written.
+r7_unknown() {
+  local t=$1 n re='\$\{?([A-Za-z_][A-Za-z0-9_]*)'
+  case $t in *"$UNK"*) return 0 ;; esac
+  while [[ $t =~ $re ]]; do
+    n=${BASH_REMATCH[1]}
+    t=${t#*"${BASH_REMATCH[0]}"}
+    if [[ $CMD =~ (^|[^A-Za-z0-9_])$n= ]]; then
+      [ -z "$VPASS" ] && [[ $CMD == *[A-Za-z0-9_]=*'$'* ]] && return 2
+      return 0
+    fi
+  done
+  return 1
+}
+
+# r7_gh ARGS... -> rule 7 on gh commands that post text: pr/issue create/edit/comment/close/reopen,
+# pr review, repo edit, label create/edit. Checked: the arguments (not the paths of body files),
+# the heredoc or here-string on stdin where --body-file - reads it, and the file --body-file/-F
+# names. Text the hook cannot know (a body from $(...) or a pipe, a file written in the same
+# command) is refused for an allowlisted repository; a variable set to literal text is read in the
+# second pass, where words arrive expanded, so the first pass leaves it to that pass.
 r7_gh() {
-  local t nx= tg= emp= cl k ch txt=$CMD$NL f rc
+  local t nx= tg= emp= cl k ch txt= f= rc unk=0 u2
   local u="^([Hh][Tt][Tt][Pp][Ss]?://[^/]+|[^/]*$UNK[^/]*)/([^/]+/[^/]+|[^/]*$UNK[^/]*)/(pull|issues)/[0-9$UNK]"
   priv_load
   [ -n "$PRIV_PAT" ] || return
   for t; do
+    if [ "$nx" != F ]; then
+      txt=$txt$t$NL
+      r7_unknown "$t"; case $? in 0) unk=1 ;; 2) return ;; esac
+    fi
     case $nx in
       R) tg=$tg$t$NL; [ -n "$t" ] || emp=1; nx=; continue ;;
       F) f=$f$t$NL; nx=; continue ;;
@@ -729,7 +752,7 @@ r7_gh() {
       --repo) nx=R ;;
       --body-file=*) f=$f${t#--body-file=}$NL ;;
       --body-file) nx=F ;;
-      --body|--title) nx=x ;;
+      --body|--title|--comment|--description|--name) nx=x ;;
       --*) ;;
       -?*)
         cl=${t#-}; k=0
@@ -747,19 +770,22 @@ r7_gh() {
         [[ $UT =~ $u ]] && tg=$tg${BASH_REMATCH[2]}$NL ;;
     esac
   done
+  # gh repo edit OWNER/REPO names its repository without -R
+  if [ "${NO[0]}" = repo ]; then
+    nonopt "-R --repo -d --description -h --homepage --default-branch --add-topic --remove-topic --visibility --template" "$@"
+    [ -n "${NO[2]}" ] && tg=$tg${NO[2]}$NL
+    NO=(repo edit)
+  fi
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     if [ "$t" = - ]; then
-      case $CMD in *'<<'*) continue ;; esac   # a heredoc or here-string: already in the command
-      txt=$txt$UNK
+      if [ -n "${IN[0]}" ]; then txt=$txt${IN[0]}$NL; r7_unknown "${IN[0]}" && unk=1; else unk=1; fi
       continue
     fi
-    if [ -z "$VPASS" ]; then
-      case $t in *'$'*) [[ $CMD == *[A-Za-z0-9_]=*'$'* ]] && continue ;; esac
-    fi
-    literal "$t" || { txt=$txt$UNK; continue; }
+    r7_unknown "$t"; case $? in 0) unk=1; continue ;; 2) return ;; esac
+    literal "$t" || { unk=1; continue; }
     resolve "$EXP" "$CURDIR"
-    if [ -f "$RES" ] && [ -r "$RES" ]; then txt=$txt$(head -c 1048576 "$RES" 2>/dev/null)$NL; else txt=$txt$UNK; fi
+    if [ -f "$RES" ] && [ -r "$RES" ]; then txt=$txt$(head -c 1048576 "$RES" 2>/dev/null)$NL; else unk=1; fi
   done <<EOF
 $f
 EOF
@@ -776,45 +802,59 @@ $tg
 EOF
   fi
   [ $rc = 1 ] && return
-  case $txt in
-    *"$UNK"*)
-      PRIV_TERM='?'
-      priv_hit <<<"$txt" || {
-        [ $rc = 0 ] && deny 7 "gh ${NO[0]} ${NO[1]} posts to allowlisted (public) repo $HIT_WHAT with a body file the hook cannot read (written in the same command, named by a variable, or piped in), while the user keeps a private list ($PRIV_FILE); write the file in an earlier command and name its path literally"
-        return
-      } ;;
-    *) priv_hit <<<"$txt" || return ;;
-  esac
-  priv_target $rc "gh ${NO[0]} ${NO[1]}"
+  [ $rc = 2 ] && [ -z "$VPASS" ] && [[ $CMD == *[A-Za-z0-9_]=*'$'* ]] && return   # -R "$R": the second pass reads it
+  r7_post "$rc" "gh ${NO[0]} ${NO[1]}"
 }
 
-# r7_api RC -> rule 7 on what gh api sends (the command, and the files its fields name) to the
-# repository api_repo_hit answered RC for
+# r7_post RC WHAT -> rule 7 on txt and unk (the caller's), sent to the repository repo_hit answered RC for
+r7_post() {
+  priv_hit <<<"$txt" && { priv_target "$1" "$2"; return; }
+  [ $unk = 1 ] && [ "$1" = 0 ] &&
+    deny 7 "$2 posts text the hook cannot read (a body from \$(...), a pipe or a variable, or a file written in the same command) to allowlisted (public) repo $HIT_WHAT, while the user keeps a private list ($PRIV_FILE); write the text to a file in an earlier command and pass that path literally"
+}
+
+# r7_api RC -> rule 7 on what gh api sends (gh_api's txt: field values and the files they name, a
+# heredoc for --input -; unk when one cannot be read) to the repository api_repo_hit answered RC for
 r7_api() {
   [ "$1" = 1 ] && return
   priv_load
   [ -n "$PRIV_PAT" ] || return
-  priv_hit <<<"$txt$NL$CMD" || return
-  priv_target "$1" "gh api"
+  r7_unknown "$txt"; case $? in 0) unk=1 ;; 2) return ;; esac
+  [ "$1" = 2 ] && [ -z "$VPASS" ] && [[ $CMD == *[A-Za-z0-9_]=*'$'* ]] && return
+  r7_post "$1" "gh api"
 }
 
-# r7_push DIR -> rule 7 on what a push from allowlisted repo DIR sends (srcs, n and all from
-# r12_push): the messages and added lines of commits not yet on any remote
+# r7_push DIR -> rule 7 on what a push from allowlisted repo DIR sends (srcs, tg, n, all, dflag and
+# rname from r12_push): the ref names, and the messages, added lines and added file paths of the
+# commits not yet on the remote it pushes to. A refspec in a variable is left to the second pass;
+# one from $(...) is taken as HEAD.
 r7_push() {
-  local d=$1 k s
+  local d=$1 k s txt= nd=0 rem=--remotes ns=${#srcs[@]}
   local -a revs
   priv_load
   [ -n "$PRIV_PAT" ] || return
-  for ((k = 0; k < n; k++)); do
+  [ $dflag = 1 ] && return
+  for ((k = 0; k < ns; k++)); do
     s=${srcs[k]}
-    case $s in '') ;; *"$UNK"*|*'$'*|*'*'*) revs=(--branches) ;; *) revs[${#revs[@]}]=$s ;; esac
+    [ -n "$s" ] || continue
+    nd=1
+    r7_unknown "$s"; case $? in 0) revs[${#revs[@]}]=HEAD; continue ;; 2) return ;; esac
+    case $s in *'*'*) revs=(--branches); break ;; esac
+    revs[${#revs[@]}]=$s
+    txt=$txt$s$NL${tg[k]}$NL
   done
+  [ $ns -gt 0 ] && [ $nd = 0 ] && [ $all = 0 ] && return   # every refspec deletes
   [ $all = 1 ] && revs=(--branches)
-  [ ${#revs[@]} -gt 0 ] || revs=(HEAD)
-  priv_hit < <({ git -C "$d" log --format=%B "${revs[@]}" --not --remotes 2>/dev/null
-    git -C "$d" log -p -U0 --format= --no-ext-diff --no-color "${revs[@]}" --not --remotes 2>/dev/null |
-      grep -v '^+++ ' | grep '^+'; } | head -c 33554432) || return
-  priv_msg "git push" "allowlisted (public) repo $RI_TOP, in a commit not yet on any remote (amend it before pushing)"
+  [ ${#revs[@]} -gt 0 ] || { revs=(HEAD); txt=$txt$RI_BRANCH$NL; }
+  s=${rname:-origin}
+  git -C "$d" remote 2>/dev/null | grep -qxF -- "$s" && rem=--remotes=$s
+  priv_hit < <({ printf '%s' "$txt"
+    git -C "$d" log --format=%B "${revs[@]}" --not "$rem" 2>/dev/null
+    git -C "$d" log --format= --name-only --diff-filter=AR "${revs[@]}" --not "$rem" 2>/dev/null
+    git -C "$d" log -p -U0 --format= --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ \
+      "${revs[@]}" --not "$rem" 2>/dev/null | grep -v -e '^+++ b/' -e '^+++ /dev/null' | grep '^+'; } |
+    head -c 33554432) || return
+  priv_msg "git push" "allowlisted (public) repo $RI_TOP, in a ref name or a commit not yet on that remote (amend it before pushing)"
 }
 
 is_cloud() {
@@ -1363,14 +1403,15 @@ do_gh() {  # do_gh ARGS... -> rules 1 and 6 on gh subcommands
   case ${NO[0]}:${NO[1]} in
     repo:delete|repo:rename) deny 6 "gh repo ${NO[1]} cannot be cleanly undone (links and clones break); ask the user" ;;
     repo:edit)
-      for t; do case $t in --visibility|--visibility=*) deny 6 "gh repo edit --visibility changes who can see the repo; ask the user" ;; esac; done ;;
+      for t; do case $t in --visibility|--visibility=*) deny 6 "gh repo edit --visibility changes who can see the repo; ask the user" ;; esac; done
+      r7_gh "$@" ;;
     repo:create)
       for t; do case $t in --public) deny 6 "gh repo create --public publishes the repo; ask the user" ;; esac; done ;;
     release:create|release:edit|release:delete|release:upload|release:delete-asset)
       deny 6 "gh release ${NO[1]} publishes or changes a release that others may already have fetched; ask the user" ;;
     workflow:run) deny 6 "gh workflow run triggers CI jobs that may deploy or publish; ask the user" ;;
     pr:merge) gh_merge "$@" ;;
-    pr:create|pr:edit|pr:comment|pr:review|issue:create|issue:edit|issue:comment) r7_gh "$@" ;;
+    pr:create|pr:edit|pr:comment|pr:review|pr:close|pr:reopen|issue:create|issue:edit|issue:comment|issue:close|issue:reopen|label:create|label:edit) r7_gh "$@" ;;
     api:*) gh_api "${@:2}" ;;
   esac
 }
@@ -1437,7 +1478,7 @@ gh_merge() {
 # repository is allowlisted. The GraphQL check reads the arguments, @files that exist, and the
 # whole command (a query in a variable or heredoc); a query only on stdin from elsewhere is missed.
 gh_api() {
-  local t m= f=0 ep= txt= nx= o r rc
+  local t m= f=0 ep= txt= nx= o r rc unk=0
   local re='^repos/([^/]+)/([^/]+)/(pulls/[^/]+/merge|merges)$' rid='^repositories/[^/]+/(pulls/[^/]+/merge|merges)$'
   # unknown parts may hold several path components: repos/$REPO/pulls/1/merge, $PR_URL/merge
   local ru="^(repos/.*)?$UNK((.*/)?(pulls/[^/]+/merge|merges)|(.*/$UNK)?/merge)\$"
@@ -1524,10 +1565,15 @@ gh_api_text() {  # gh_api_text f|F|i VALUE -> appends VALUE to txt, or the file 
     F) case $2 in *=@*) p=${2#*=@} ;; esac ;;
   esac
   txt=$txt$2$NL
-  [ -n "$p" ] && [ "$p" != - ] || return 0
+  [ -n "$p" ] || return 0
+  if [ "$p" = - ]; then   # stdin: a heredoc or here-string is known, anything else is not
+    if [ -n "${IN[0]}" ]; then txt=$txt${IN[0]}$NL; else unk=1; fi
+    return 0
+  fi
+  r7_unknown "$p" && { unk=1; return 0; }
   resolve "$p" "$CURDIR"
-  case $RES in *"$UNK"*) return 0 ;; esac
-  [ -f "$RES" ] && [ -r "$RES" ] && txt=$txt$(head -c 65536 "$RES" 2>/dev/null)$NL
+  case $RES in *"$UNK"*) unk=1; return 0 ;; esac
+  if [ -f "$RES" ] && [ -r "$RES" ]; then txt=$txt$(head -c 1048576 "$RES" 2>/dev/null)$NL; else unk=1; fi
   return 0
 }
 

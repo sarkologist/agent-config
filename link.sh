@@ -28,6 +28,7 @@ claude/hooks/checkout-lease.sh claude/hooks/checkout-lease-test.sh claude/hooks/
 claude/hooks/test-slot.sh claude/hooks/test-slot-test.sh claude/skills/test-slot
 codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards"
 LOCAL_COPIES="codex/hooks.json"
+OPTIONAL="claude/hooks/git-policy.private"   # linked when present; none means no list
 apply=0; [ "${1:-}" = --apply ] && apply=1
 bad=0
 
@@ -35,7 +36,13 @@ live() { case $1 in claude/*) echo "$HOME/.claude/${1#claude/}" ;; codex/*) echo
 
 for u in $LINKS; do
   src=$R/$u dst=$(live "$u")
-  if [ ! -e "$src" ]; then echo "LOCAL     $u is missing: copy $u.example and fill it in"; bad=1; continue; fi
+  if [ ! -e "$src" ]; then
+    case " $OPTIONAL " in
+      *" $u "*) [ -e "$dst" ] || [ -L "$dst" ] || continue
+        echo "LOCAL     $u is missing, but $dst exists: move it to $src, then link it"; bad=1; continue ;;
+    esac
+    echo "LOCAL     $u is missing: copy $u.example and fill it in"; bad=1; continue
+  fi
   if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$src" ]; then
     [ -e "$dst" ] || { echo "BROKEN    $dst"; bad=1; }
     continue
