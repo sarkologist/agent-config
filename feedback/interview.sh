@@ -27,9 +27,10 @@
 #       Also keeps, in $STATE/outcomes, per week (from Monday, UTC) and session, how many messages the
 #       user typed, interrupts, rejected tool calls, runs of 5 failed tool calls, and questions the
 #       agent put to the user (all, and those that held the session until answered). A scan that finds
-#       no $STATE/outcomes-since, or rows kept before questions were counted, first rebuilds
-#       $STATE/outcomes from the lines earlier scans read in the last 28 days, then records there the
-#       first Monday from which every transcript was read.
+#       no $STATE/outcomes-since first rebuilds $STATE/outcomes from the lines earlier scans read in
+#       the last 28 days, then records there the first Monday from which every transcript was read.
+#       One that finds rows kept before questions were counted recounts the weeks of the last 28 days
+#       it can read whole, keeping older rows and the start date.
 #   interview.sh outcomes [--weeks N]
 #       Prints a table, one row per week for the last N weeks (default 8): sessions where the user typed
 #       something, hook refusals in those sessions, interrupts, rejected tool calls, friction (those
@@ -249,8 +250,10 @@ outcome_rows() { jq -r --arg id "$1" '.weeks[] | [.w, $id, .says, .ints, .rejs, 
 
 # backfill_outcomes <cutoff>: $STATE/outcomes from the lines earlier scans read, back to cutoff (epoch
 # seconds), so the first table after outcomes began has weeks to compare. Written whole or not at all.
+# With a Monday as keep: rows already kept for weeks before it stay as they are, and the backfill
+# gives the weeks from it on (its weeks before it are only partly read).
 backfill_outcomes() {
-  local id n f sum days have
+  local id n f sum days have keep=${2:-}
   days=$(( ($(date +%s) - $1) / 86400 + 1 ))
   : > "$STATE/outcomes.part" || return 1
   while IFS=$'\t' read -r id n; do
@@ -263,6 +266,10 @@ backfill_outcomes() {
     sum=$(summarize "$f" 0 "$n" "$1") || continue
     outcome_rows "$id" "$sum" >> "$STATE/outcomes.part"
   done < <(awk -F'\t' '$2 ~ /^[0-9]+$/ { n[$1] = $2 } END { for (s in n) if (n[s] > 0) print s "\t" n[s] }' "$STATE/scanned" | sort)
+  if [ -n "$keep" ]; then
+    { awk -F'\t' -v m="$keep" '$1 < m' "$STATE/outcomes" && awk -F'\t' -v m="$keep" '$1 >= m' "$STATE/outcomes.part"; } > "$STATE/outcomes.kept" \
+      && mv -f "$STATE/outcomes.kept" "$STATE/outcomes.part" || return 1
+  fi
   mv -f "$STATE/outcomes.part" "$STATE/outcomes"
 }
 
@@ -300,9 +307,8 @@ cmd_scan() {
   # leaves no transcript marked read whose user messages nobody saw.
   local SIGNAL_LOG=$out.signals
   : > "$SIGNAL_LOG"; : > "$out.scanned"; : > "$out.outcomes"
-  # rebuilt whole, so safe to redo after any interruption; also when rows from before asks were
-  # counted remain, so the weeks they cover get asks too
-  if [ ! -s "$STATE/outcomes-since" ] || awk -F'\t' 'NF == 6 { f = 1; exit } END { exit !f }' "$STATE/outcomes" 2>/dev/null; then
+  # rebuilt whole, so safe to redo after any interruption
+  if [ ! -s "$STATE/outcomes-since" ]; then
     # counts are complete from the first Monday after the later of: 28 days ago, and the cutoff of
     # the first scan (its file's time less --days; this scan's own cutoff if there was none)
     local since first
@@ -312,6 +318,12 @@ cmd_scan() {
        | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')
     backfill_outcomes $((started - 28 * 86400)) && printf '%s\n' "$since" > "$STATE/outcomes-since" \
       || die "could not write $STATE/outcomes"
+  elif awk -F'\t' 'NF == 6 { f = 1; exit } END { exit !f }' "$STATE/outcomes" 2>/dev/null; then
+    # rows from before asks were counted: the weeks of the last 28 days that the backfill reads whole
+    # are counted again, with asks; older rows and the start date stay
+    local whole
+    whole=$(jq -n -r --argjson now "$started" '$now - 28 * 86400 | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')
+    backfill_outcomes $((started - 28 * 86400)) "$whole" || die "could not write $STATE/outcomes"
   fi
   { echo "# What the user typed, by session, since the last scan"
     echo

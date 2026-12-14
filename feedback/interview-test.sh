@@ -415,6 +415,12 @@ awk -F'\t' -v OFS='\t' '{ NF = 6; print }' "$O/before" > "$O/state/outcomes"
 ov scan >/dev/null
 check "a scan rebuilds rows from before asks were counted" \
   sh -c "sort '$O/state/outcomes' | cmp -s '$O/before' - && cmp -s '$O/since-before' '$O/state/outcomes-since'"
+# an older start date and a row from before the last 28 days both outlive the recount
+OLD=$(monday 42); echo "$OLD" > "$O/state/outcomes-since"
+{ printf '%s\told\t1\t0\t0\t0\n' "$OLD"; awk -F'\t' -v OFS='\t' '{ NF = 6; print }' "$O/before"; } > "$O/state/outcomes"
+ov scan >/dev/null
+check "the recount keeps older rows and the start date" \
+  sh -c "[ \"\$(cat '$O/state/outcomes-since')\" = '$OLD' ] && grep -qx '$OLD	old	1	0	0	0' '$O/state/outcomes' && grep -v '^$OLD	' '$O/state/outcomes' | sort | cmp -s '$O/before' -"
 check "--weeks must be a number above 0" sh -c "! env $OV '$SH' '$IV' outcomes --weeks x 2>/dev/null && ! env $OV '$SH' '$IV' outcomes --weeks 0 2>/dev/null"
 rm -rf "$O/state"; mkdir -p "$O/state"
 check "outcomes with nothing kept and an empty log still prints a table" sh -c "env $OV AGENT_FEEDBACK_LOG='$O/none.jsonl' '$SH' '$IV' outcomes | grep -q '^| Week'"
