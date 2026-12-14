@@ -1,5 +1,5 @@
 # git-policy rule 7: words and phrases that must not reach a public repository, one per line.
-# Matched as whole words in any case ("cue sheet" does not match "cue sheets": list each form you
+# Matched as whole words in any case ("blue heron" does not match "blue herons": list each form you
 # need). Checked in what gh posts to an allowlisted repo (pull requests, issues, comments, reviews,
 # gh api writes) and in what a push from one sends (messages and added lines of commits not yet on
 # any remote). Leave out words the repository already holds, or every edit near them is refused.
