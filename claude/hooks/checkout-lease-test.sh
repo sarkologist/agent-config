@@ -185,6 +185,15 @@ run deny "Claude cannot edit there" "$(ed A Edit "$WT" a.txt)"
 run allow "Codex SessionEnd" "$(end_ thread)"
 run allow "Claude after Codex" "$(ed A Edit "$WT" a.txt)"
 
+echo "== simultaneous first edits"
+run allow "free both checkouts" "$(end_ A)"
+for i in 1 2 3 4 5 6 7 8; do
+  patch_ "$R" '*** Update File: a.txt' | jq --arg s "thread-$i" '.session_id=$s' | "$SH" "$HOOK" > "$T/result$i" &
+done
+wait
+check "one thread claims the free checkout" '[ "$(find "$(lease_of "$R")" -name "thread-*" | wc -l)" -eq 1 ]'
+check "the other seven are refused" '[ "$(grep -l permissionDecision "$T"/result* | wc -l)" -eq 7 ]'
+
 echo "== robustness"
 run allow "bad JSON" 'not json'
 run allow "no session id" "$(jq -nc --arg c "$R" --arg f "$R/a.txt" '{hook_event_name:"PreToolUse",tool_name:"Edit",cwd:$c,tool_input:{file_path:$f}}')"

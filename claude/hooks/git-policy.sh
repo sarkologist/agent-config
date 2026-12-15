@@ -86,7 +86,7 @@ data=$(jq -r '
   | if (.tool_name | str | startswith("mcp__codex_apps__github_")) then
       ($ti.repository_full_name // $ti.repo_full_name // "") as $repo
       | ([$ti | del(.repository_full_name,.repo_full_name) | .. | strings] | join("\n")) as $text
-      | @sh "SID=\(.session_id | str) TOOL=\(.tool_name) HCWD=\(.cwd | str) GH_TARGET=\($repo | str) GH_TEXT=\($text)"
+      | @sh "SID=\(.session_id | str) TOOL=\(.tool_name) HCWD=\(.cwd | str) GH_TARGET=\($repo | str) GH_TEXT=\($text) GH_FORCE=\($ti.force == true)"
     else @sh "SID=\(.session_id | str) TOOL=\(.tool_name | str) HCWD=\(.cwd | str) WDIR=\($ti.workdir | str) CMD=\(($ti.command // $ti.cmd) | str) FPATH=\(($ti.file_path // $ti.notebook_path) | str) PATCH=\([$ti.command, $ti.patch, $ti.input, $raw] | map(select(type == "string" and . != "")) | (.[0] // ""))" end
 ' 2>/dev/null) || exit 0
 [ -n "$data" ] || exit 0
@@ -98,10 +98,11 @@ case $TOOL in
     # Keep the body out of the refusal log and the shell parser.
     CMD=$TOOL
     action=${TOOL#mcp__codex_apps__github_}
-    case ${action#_} in
+    action=${action#_}
+    case $action in
       merge_pull_request|enable_auto_merge) connector=merge ;;
       create_branch|create_file|delete_file|update_file|update_ref|create_commit|create_blob|create_tree) connector=push ;;
-      create_issue|update_issue|add_comment_to_issue|update_issue_comment|create_pull_request|update_pull_request|add_review_to_pr|reply_to_review_comment|update_review_comment|label_pr|add_issue_labels) connector=text ;;
+      create_issue|update_issue|add_comment_to_issue|update_issue_comment|create_pull_request|update_pull_request|add_review_to_pr|dismiss_pull_request_review|reply_to_review_comment|update_review_comment|label_pr|add_issue_labels) connector=text ;;
       *) exit 0 ;;
     esac ;;
   Bash|shell|local_shell|exec_command|Edit|Write|MultiEdit|NotebookEdit|apply_patch) ;;
@@ -719,9 +720,14 @@ priv_msg() {  # priv_msg WHAT WHERE -> rule 7
 }
 # A connector call names its remote directly. Never infer it from the session checkout.
 if [ -n "$connector" ]; then
+  if [ "$action" = update_ref ] && [ "$GH_FORCE" = true ]; then
+    deny 5 "$TOOL with force can overwrite remote history; push without force"
+    emit
+  fi
   if slug "$GH_TARGET"; then
-    slug_hit "$SLUG" || exit 0
+    # Loading remotes in slug_hit also sets SLUG.
     where="allowlisted repo $SLUG"
+    slug_hit "$SLUG" || exit 0
   else
     al_load
     [ "$NAL" -gt 0 ] || exit 0

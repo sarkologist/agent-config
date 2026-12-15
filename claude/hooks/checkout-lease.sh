@@ -106,8 +106,6 @@ case $TOOL in
   *) exit 0 ;;
 esac
 [ ${#targets[@]} -gt 0 ] || exit 0
-now=$(date +%s)
-
 check_checkout() {
   local target=$1 dir=$2
   for f in "$dir"/*; do
@@ -133,6 +131,7 @@ check_checkout() {
       r="$r If you have uncommitted edits of your own in $target, they would block landing. Check with git diff that those files hold only your edits, copy them to the worktree (it must start from the same commit, as with the command above) and commit them unchanged. Then discard the copies in $target before you edit further or rebase. That is allowed, although edits there are refused: name the files, in a command of its own, git -C \"$target\" checkout -- <file>... (allowed once each file as it stands is committed on your branch); for a new, untracked file, cmp \"<worktree>/<file>\" \"$target/<file>\" && rm \"$target/<file>\". Never commit or discard edits you did not make: if a file holds any, take only your own part to the worktree, leave the file as it is and say so."
       r="$r Once the work is committed in the worktree, land it the repository's way: through its pull request, or, where it commits to the default branch directly, rebase onto that branch and, if the main checkout is on it, run git merge --ff-only <branch> there (if it is on another branch, leave yours and say so). That merge is allowed now: only edits, git add and git commit are refused."
       r="$r Only if you must work in $target itself and that session has finished, ask the user to clear its record ($f)."
+      exec 9>&-  # release before logging
       jq -nc --arg r "$r" \
         '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
       # log the refusal after printing it, for at most 3 seconds
@@ -151,7 +150,16 @@ for target in "${targets[@]}"; do
   key=$(printf '%s' "$target" | shasum 2>/dev/null | cut -c1-16)
   [ -n "$key" ] || exit 0
   dirs[${#dirs[@]}]=$LEASE_DIR/$key
-  check_checkout "$target" "$LEASE_DIR/$key"
+done
+
+# Two first edits can otherwise both see an empty directory. Hold the lock across
+# the check and claim of all targets, with no git calls or logging under the lock.
+mkdir -p "$LEASE_DIR" || exit 0
+exec 9>>"$LEASE_DIR/.lock" || exit 0
+perl -e 'use Fcntl ":flock"; open(my $f, ">>&=", 9) or exit 1; flock($f, LOCK_EX) or exit 1' || exit 0
+now=$(date +%s)
+for i in "${!targets[@]}"; do
+  check_checkout "${targets[i]}" "${dirs[i]}"
 done
 for i in "${!targets[@]}"; do
   dir=${dirs[i]}

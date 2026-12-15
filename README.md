@@ -21,10 +21,10 @@ under, the rules they share, and the checks that keep the setup honest.
   allowed, so agents are not slowed by rules that guard nothing. A revert undoes most of it; the
   exceptions are pushes to public repositories, `gh` actions such as comments, deleting or
   overwriting files outside git (`rm`, `git rm -f`, redirection), which loses uncommitted edits as
-  well as untracked files, and `git reset --merge`. 890 tests.
+  well as untracked files, and `git reset --merge`. 894 tests.
 - **`checkout-lease.sh`** keeps two agent sessions out of one checkout. A session claims a checkout
   just by editing in it; a second session is refused and sent to a git worktree. Nothing to remember,
-  so nothing to forget. 81 tests.
+  so nothing to forget. 84 tests.
 - **`test-slot.sh`** gives each project one folder that my browser or app loads, holding one branch at a
   time. A session puts its branch there for me to test; another session's is refused until I say I am
   done; a label on the page says which build is running. While no one is testing, it follows the default
@@ -118,8 +118,8 @@ Run these from the main checkout after merging. The CLI and desktop app use the 
 | Event | What to review |
 |---|---|
 | PreToolUse, Bash and Edit or Write (two existing groups) | `git-policy.sh` checks shell commands and patches. |
-| PreToolUse, Codex GitHub connector | `git-policy.sh` checks model calls for merges, auto-merge and private terms in issue, PR, review, label and comment text. In listed repositories it directs file, branch and Git object writes through local git for the push checks. Direct app clicks and other connectors are outside this hook. |
-| PreToolUse, Bash or apply_patch | `checkout-lease.sh` checks git add, git commit and each checkout a patch touches, including moves. Arbitrary shell writes are invisible until staging. |
+| PreToolUse, Codex GitHub connector | `git-policy.sh` checks model calls for merges, auto-merge and private terms in issue, PR, review, label and comment text. It blocks forced ref updates everywhere. In listed repositories it directs file, branch and Git object writes through local git for the push checks. Direct app clicks and other connectors are outside this hook. |
+| PreToolUse, Bash or apply_patch | `checkout-lease.sh` checks git add, git commit and each checkout a patch touches, including moves. Simultaneous first edits claim the checkout one at a time. Arbitrary shell writes are invisible until staging. |
 | SessionEnd | `checkout-lease.sh` releases the checkout. A turn ending leaves the lease in place. The 20-minute expiry still applies. |
 | Stop | `test-slot.sh hook` refreshes a free slot and warns the thread that owns a stale test. It can run the project's build script in the slot. |
 
