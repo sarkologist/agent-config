@@ -18,6 +18,48 @@
             "command": "bash ~/.claude/hooks/git-policy.sh"
           }
         ]
+      },
+      {
+        "matcher": "^mcp__codex_apps__github_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/git-policy.sh",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "^(Bash|apply_patch)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/checkout-lease.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/checkout-lease.sh",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/test-slot.sh hook",
+            "timeout": 60
+          }
+        ]
       }
     ]
   }

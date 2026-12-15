@@ -22,6 +22,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Codex hook registration tests
+        run: python3 codex-hooks-test.py
       - name: git-policy tests
         run: bash claude/hooks/git-policy-test.sh
       - name: checkout-lease tests

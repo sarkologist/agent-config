@@ -281,7 +281,7 @@ while [ $# -gt 0 ]; do
 done
 case $cmd in put) ;; release|status) [ -z "$arg" ] || die "$cmd takes no ref" ;; *) die "usage: test-slot.sh put [--take] [<ref>] | release [--take | --of <id>] | status [--json]" ;; esac
 # Without a session id (a terminal, another agent), whoever works in this checkout.
-ME=${TEST_SLOT_SESSION:-${CLAUDE_CODE_SESSION_ID:-$(git rev-parse --show-toplevel 2>/dev/null)}}
+ME=${TEST_SLOT_SESSION:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-$(git rev-parse --show-toplevel 2>/dev/null)}}}
 [ $json = 0 ] || { slots_json; exit; }
 project "$PWD" || die "run this in a git checkout of the project"
 

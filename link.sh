@@ -9,7 +9,7 @@
 # repo, review, commit.
 #
 # Machine-specific files (they name this machine's folders, or private words) are not tracked:
-# git-policy.repos, git-policy.immutable, git-policy.private, shared/targets, codex/hooks.json, reference/claude-settings.json. Each has a
+# git-policy.repos, git-policy.immutable, git-policy.private, shared/targets, reference/claude-settings.json. Each has a
 # tracked *.example; copy it to the plain name and fill in your own paths.
 #
 # Which readers follow symlinks (tested 2026-12-02, Claude Code desktop, codex-cli 0.167):
@@ -19,7 +19,7 @@
 #                2.1.312, claude -p, project-level .claude/skills; user-level untested) -> link the directory
 #   Codex: AGENTS.md                                                          -> file link works
 #   Codex: rules/*.rules, skills/<name>/SKILL.md   file link silently IGNORED -> link the directory
-#   Codex: hooks.json                     untested; a link keeps the path, so trust should hold -> copy
+#   Codex: hooks.json is shared with other installers. Check owned entries and trust with codex-hooks.py.
 #   Claude scheduled tasks: SKILL.md      file AND directory links read as empty -> copy, kept in
 #                                         the project the task serves, which checks it
 set -u
@@ -30,8 +30,8 @@ claude/hooks/checkout-lease.sh claude/hooks/checkout-lease-test.sh claude/hooks/
 claude/hooks/test-slot.sh claude/hooks/test-slot-test.sh claude/skills/test-slot
 claude/skills/eval-building
 claude/hooks/chrome-window.sh claude/hooks/chrome-window-test.sh
-codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards"
-LOCAL_COPIES="codex/hooks.json"
+codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards codex/skills/eval-building"
+
 OPTIONAL="claude/hooks/git-policy.private"   # linked when present; none means no list
 apply=0; [ "${1:-}" = --apply ] && apply=1
 bad=0
@@ -40,6 +40,8 @@ live() { case $1 in claude/*) echo "$HOME/.claude/${1#claude/}" ;; codex/*) echo
 
 for u in $LINKS; do
   src=$R/$u dst=$(live "$u")
+  # Both clients discover skills through directory links. Keep one SKILL.md.
+  [ "$u" != codex/skills/eval-building ] || src=$R/claude/skills/eval-building
   if [ ! -e "$src" ]; then
     case " $OPTIONAL " in
       *" $u "*) [ -e "$dst" ] || [ -L "$dst" ] || continue
@@ -75,7 +77,9 @@ while IFS= read -r f; do
   if [ -L "$dst" ]; then echo "LINKED-COPY $dst (its reader ignores links; make it a real file)"; bad=1
   elif ! cmp -s "$R/$f" "$dst"; then echo "DIFFERS   $dst vs copy $f"; bad=1
   fi
-done < <(git -C "$R" ls-files claude codex; for f in $LOCAL_COPIES; do echo "$f"; done)
+done < <(git -C "$R" ls-files claude codex)
+
+python3 "$R/codex-hooks.py" || bad=1
 
 # settings.json holds app-written state, so only its hooks/statusLine/plugin parts are compared.
 cur=$(jq -S '{hooks, statusLine, enabledPlugins, extraKnownMarketplaces}' "$HOME/.claude/settings.json" 2>/dev/null)
