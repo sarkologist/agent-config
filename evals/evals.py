@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """evals.py: run small tasks under different versions of this config and check what the agent left behind.
 
-  evals.py run [--arms none,main] [--cases a,b] [--runs 3] [--model opus] [--effort LEVEL]
+  evals.py run [--provider claude|codex] [--arms none,main] [--cases a,b] [--runs 3] [--model opus] [--effort LEVEL]
                [-j 2] [--max-usd 10] [--run-usd 2] [--timeout 900] [--out DIR] [--dry-run]
-  evals.py report DIR...          the table for one or more runs, pooled
+  evals.py report [--compare-setups] DIR...    separate tables for compatible runs
   evals.py setup CASE DIR         lay out a case in DIR (empty or missing), to look at or try by hand
   evals.py check CASE DIR [FILE]  check DIR as the agent left it; FILE holds its final message
   evals.py judge-test [CASE...]   ask the judge about the cases' wordings.tsv; spends a little
@@ -12,8 +12,9 @@ An arm is a version of the config: `none` (no rules, no hooks) or a git ref of t
 case is a folder in evals/cases: setup.sh, prompt.md, check.sh, and ask.tsv where the final message counts (see
 evals/README.md).
 
-Each run is a headless Claude in a fresh temp folder:
-  CLAUDE.md        the arm's claude/CLAUDE.md with codex/AGENTS.md put in where it imports it
+See README.md for the Codex exec profile (instructions and policy.rules, no hooks).
+The default is headless Claude Code in a fresh temp folder:
+  CLAUDE.md        the arm's claude/CLAUDE.md, expanding its Codex import in historical arms
   home/            $HOME for its shell and its hooks, so ~/.claude/state, ~/worktrees and the feedback log
                    are the run's own; home/.claude/hooks holds the arm's hooks
   home/code/ledger the repository it works in
