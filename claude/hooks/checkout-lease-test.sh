@@ -159,6 +159,41 @@ run allow "SessionEnd for B" "$(end_ B)"
 [ ! -e "$(lease_of "$R")/B" ] && [ ! -e "$(lease_of "$WT")/B" ] && { PASS=$((PASS+1)); echo "PASS B's records removed"; } || { FAIL=$((FAIL+1)); echo "FAIL B's records removed"; }
 run allow "A edits the repo after B ended" "$(ed A Edit "$R" "$R/a.txt")"
 
+echo "== Codex"
+patch_() {
+  jq -nc --arg c "$1" --arg p "$2" '{turn_id:"turn", session_id:"thread", tool_name:"apply_patch", cwd:$c,
+    tool_input:{command:("*** Begin Patch\n" + $p + "\n*** End Patch")}}'
+}
+for op in Add Update Delete; do
+  run deny "Codex $op in A's checkout" "$(patch_ "$R" "*** $op File: sub/a.txt")"
+done
+run deny "a move across checkouts" "$(patch_ "$WT" "*** Update File: a.txt
+*** Move to: $R/moved")"
+check "no partial claim on a refused move" '[ ! -e "$(lease_of "$WT")/thread" ]'
+run deny "second file in a different checkout" "$(patch_ "$WT" "*** Add File: b
++x
+*** Delete File: $R/a.txt")"
+reason=$(patch_ "$R" '*** Add File: a' | "$SH" "$HOOK" | jq -r .hookSpecificOutput.permissionDecisionReason)
+says "uses the app's worktree root" ".codex/worktrees/<name>/my repo"
+says "attaches the worktree" "attach_worktree"
+run deny "wrapped git add" "$(sh_ B "$R" "/bin/bash -lc 'git add a.txt'")"
+run allow "wrapped git commit in a worktree" "$(sh_ B "$R" "/bin/zsh -lc 'git -C \"$WT\" commit -m x'")"
+run deny "workdir overrides cwd" "$(sh_ B "$WT" "git commit" | jq --arg d "$R" '.tool_input.workdir=$d')"
+run allow "release both" "$(end_ B)"
+run allow "Codex patches its own worktree" "$(patch_ "$R" "*** Update File: $WT/a.txt")"
+run deny "Claude cannot edit there" "$(ed A Edit "$WT" a.txt)"
+run allow "Codex SessionEnd" "$(end_ thread)"
+run allow "Claude after Codex" "$(ed A Edit "$WT" a.txt)"
+
+echo "== simultaneous first edits"
+run allow "free both checkouts" "$(end_ A)"
+for i in 1 2 3 4 5 6 7 8; do
+  patch_ "$R" '*** Update File: a.txt' | jq --arg s "thread-$i" '.session_id=$s' | "$SH" "$HOOK" > "$T/result$i" &
+done
+wait
+check "one thread claims the free checkout" '[ "$(find "$(lease_of "$R")" -name "thread-*" | wc -l)" -eq 1 ]'
+check "the other seven are refused" '[ "$(grep -l permissionDecision "$T"/result* | wc -l)" -eq 7 ]'
+
 echo "== robustness"
 run allow "bad JSON" 'not json'
 run allow "no session id" "$(jq -nc --arg c "$R" --arg f "$R/a.txt" '{hook_event_name:"PreToolUse",tool_name:"Edit",cwd:$c,tool_input:{file_path:$f}}')"

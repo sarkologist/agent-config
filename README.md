@@ -14,21 +14,21 @@ under, the rules they share, and the checks that keep the setup honest.
   `git commit` on the default branch and pushes to it, and makes a push wait for the owner's recorded
   consent (cloud sessions may push other branches without it); it blocks any `gh` merge of a pull
   request into such a repository, from any clone, and, while any checkout is listed, a `gh` merge
-  whose target it cannot tell. The desktop app's auto-merge tool is not covered. Words on my private
+  whose target it cannot tell. For Codex GitHub connector coverage see below. Words on my private
   list (`git-policy.private`) may not reach such a repository: not in a pull request, issue, comment,
   review, description or label that `gh` posts there, nor in a push of commits or branches that hold
   them; text it cannot read, such as a body piped in, is refused there while the list exists. Everything else is
   allowed, so agents are not slowed by rules that guard nothing. A revert undoes most of it; the
   exceptions are pushes to public repositories, `gh` actions such as comments, deleting or
   overwriting files outside git (`rm`, `git rm -f`, redirection), which loses uncommitted edits as
-  well as untracked files, and `git reset --merge`. 878 tests.
+  well as untracked files, and `git reset --merge`. 894 tests.
 - **`checkout-lease.sh`** keeps two agent sessions out of one checkout. A session claims a checkout
   just by editing in it; a second session is refused and sent to a git worktree. Nothing to remember,
-  so nothing to forget. 65 tests.
+  so nothing to forget. 84 tests.
 - **`test-slot.sh`** gives each project one folder that my browser or app loads, holding one branch at a
   time. A session puts its branch there for me to test; another session's is refused until I say I am
   done; a label on the page says which build is running. While no one is testing, it follows the default
-  branch. 107 tests. A mod (`claude/skills/test-slot`) shows above the prompt what is in the slot and which
+  branch. 112 tests. A mod (`claude/skills/test-slot`) shows above the prompt what is in the slot and which
   session put it there, with a button to free it; while no one is testing, what the default branch last
   got, with a button to dismiss that until the branch moves on. 21 tests.
 - **`chrome-window.sh`** opens Chrome in the background before a Claude in Chrome call when Chrome
@@ -59,13 +59,13 @@ that `./link.sh` checks against it.
 
 | Repo path | Live path is | Read by |
 |---|---|---|
-| `claude/hooks/git-policy.sh` | file link | Claude Code PreToolUse hook, via `~/.claude/settings.json` |
+| `claude/hooks/git-policy.sh` | file link | Claude Code and Codex PreToolUse |
 | `claude/hooks/git-policy-test.sh` | file link | run by hand |
-| `claude/hooks/checkout-lease.sh` (+ `-test.sh`) | file link | Claude Code PreToolUse and SessionEnd hook: refuses a second session's edits in a checkout another session changed in the last 20 minutes |
-| `claude/hooks/test-slot.sh` (+ `-test.sh`) | file link | agents (rule in `codex/AGENTS.md`), and Claude Code Stop hook (`test-slot.sh hook`): updates a free slot to the default branch, tells a session when the test it put there is out of date |
+| `claude/hooks/checkout-lease.sh` (+ `-test.sh`) | file link | Claude Code and Codex PreToolUse and SessionEnd hook: refuses a second session's edits in a checkout another session changed in the last 20 minutes |
+| `claude/hooks/test-slot.sh` (+ `-test.sh`) | file link | agents (rule in `codex/AGENTS.md`), and the Claude Code and Codex Stop hook (`test-slot.sh hook`): updates a free slot to the default branch, tells a session when the test it put there is out of date |
 | `claude/skills/test-slot/` | directory link | Claude Code, as a plugin: any folder in `~/.claude/skills` with a `.claude-plugin/plugin.json` loads in every session. Runs `test-slot.sh` |
 | `claude/hooks/chrome-window.sh` (+ `-test.sh`) | file link | Claude Code PreToolUse hook for `mcp__claude-in-chrome__*`: opens Chrome in the background when it has no window |
-| `claude/skills/eval-building/` | directory link | Claude Code, as a skill it loads when building or changing evals, benchmarks or graders: the practices learned building a benchmark of real bug-fix PRs |
+| `claude/skills/eval-building/` | directory link | Claude Code and Codex, as a skill each loads when building or changing evals, benchmarks or graders: the practices learned building a benchmark of real bug-fix PRs |
 | `claude/hooks/agent-feedback.sh` | file link | agents (rule in `codex/AGENTS.md`), both hooks and `feedback/interview.sh`: appends to `~/.claude/state/agent-feedback.jsonl` |
 | `claude/CLAUDE.md` | file link | Claude Code; imports `~/.codex/AGENTS.md` |
 | `codex/AGENTS.md` | file link | Codex, and Claude Code through that import |
@@ -92,23 +92,41 @@ each transcript changed in the past week once (it records how far it read) and l
 the agent (`interview.sh flag`). The scan also keeps weekly counts per session, which
 `interview.sh outcomes` prints with the log's refusals and corrections. `interview-prompt.md` holds the questions, `weekly.md` the task's
 steps. Its state (who was interviewed, the answers, the digests) lives in
-`~/.claude/state/agent-feedback/`. Cloud and Codex sessions have no transcript here, so their entries
-reach the digest uninterviewed; a cloud session cannot write the log at all and reports in its final
+`~/.claude/state/agent-feedback/`. The scan and interviews read only Claude Code transcripts.
+Local Codex reports carry the thread ID and reach the digest without an interview.
+In Codex, run `bash ~/.claude/hooks/test-slot.sh status` to see the current build and owner.
+The interactive mod is specific to Claude Code. A cloud session cannot write the log at all and reports in its final
 message instead.
 
-**Codex runs the git-policy hook only while it is trusted.** Codex skips a hook from
-`~/.codex/hooks.json` unless its entry is trusted. Trust is stored in `~/.codex/config.toml` under
-`[hooks.state]`, one record per entry, keyed by the file's absolute path, the event and the entry's
-position (`<path>/hooks.json:pre_tool_use:0:0` for the Bash entry, `:1:0` for Edit|Write), and holding
-a hash of the entry's settings (event, matcher, and handler fields such as command and timeout), not of
-the script. Editing `git-policy.sh` keeps the trust; changing an entry, moving it, or moving the file
-drops it (so does copying `codex/hooks.example.json` over a live file whose command differs), and
-`codex exec` then skips the hook silently. Only interactive `codex` notices, with a "Hooks need review"
-prompt at startup. So after changing `hooks.json`, start `codex` and trust the entries again.
-`--dangerously-bypass-hook-trust` is not used: it would run every enabled hook unreviewed, including
-those in trusted projects' `.codex/hooks.json` and in plugins. While the hook is skipped,
-`codex/rules/policy.rules` is only a partial backstop: it forbids force pushes, blanket staging,
-`git clean -fd` and `git branch -D`, and nothing else in the hook applies.
+## Local Codex setup
+
+Run these from the main checkout after merging. The CLI and desktop app use the same local
+[hook definitions](https://learn.chatgpt.com/docs/hooks). Keep the live file in place.
+
+1. Run `./link.sh --apply`. This also links the eval-building skill into `~/.codex/skills/`.
+   Expect missing hooks on first setup.
+2. Run `python3 codex-hooks.py --install`. It appends missing groups from `codex/hooks.example.json`
+   to `~/.codex/hooks.json`, keeping existing entries such as pace in position. It stops on a
+   duplicate or changed definition. Never copy the example over the live file.
+3. In interactive `codex`, open `/hooks`. Review and trust the new entries below. On a machine
+   with both Git policy entries already trusted, only four are new.
+4. Start a fresh chat and run `./link.sh`. It checks this repository's registrations and asks
+   the installed Codex app server (`hooks/list`) which are enabled and trusted. It reports a
+   missing or inactive hook even if a previous copy or trust record still exists. Other installers
+   own their entries. The old ignored snapshot `codex/hooks.json` is no longer used.
+
+| Event | What to review |
+|---|---|
+| PreToolUse, Bash and Edit or Write (two existing groups) | `git-policy.sh` checks shell commands and patches. |
+| PreToolUse, Codex GitHub connector | `git-policy.sh` checks model calls for merges, auto-merge and private terms in issue, PR, review, label and comment text. It blocks forced ref updates everywhere. In listed repositories it directs file, branch and Git object writes through local git for the push checks. Direct app clicks and other connectors are outside this hook. |
+| PreToolUse, Bash or apply_patch | `checkout-lease.sh` checks git add, git commit and each checkout a patch touches, including moves. Simultaneous first edits claim the checkout one at a time. Arbitrary shell writes are invisible until staging. |
+| SessionEnd | `checkout-lease.sh` releases the checkout. A turn ending leaves the lease in place. The 20-minute expiry still applies. |
+| Stop | `test-slot.sh hook` refreshes a free slot and warns the thread that owns a stale test. It can run the project's build script in the slot. |
+
+Codex trusts the registration, including its position, command and timeout. Editing a linked script
+takes effect without a new review. Moving or changing a registration can leave it silently skipped
+in headless runs. Never bypass trust to fix this. While Git policy is inactive,
+`codex/rules/policy.rules` covers only some destructive commands and blanket staging.
 
 History: on 2026-12-02 a `git add -A` went through in `codex exec` because the hook had never been
 trusted. Trusted on 2026-12-05, then confirmed by live denials in `codex exec` of `git reset --hard`
@@ -125,13 +143,13 @@ to the plain name and fill in your own paths.
 | `claude/hooks/git-policy.immutable` | folders agents may not write to (rule 4) | file link |
 | `claude/hooks/git-policy.private` | words that may not reach a public repository (rule 7); optional | file link |
 | `shared/targets` | which repository carries which shared block | read here only |
-| `codex/hooks.json` | Codex's hook registration | copy |
 | `reference/claude-settings.json` | the hooks, status line and plugin parts of `~/.claude/settings.json`, which the app also writes state into | copy of part |
 
 ## Check after changes
 
 ```bash
-./link.sh                                 # links, copies, and settings.json vs reference/
+./link.sh                                 # links, Codex hooks and Claude settings
+python3 codex-hooks-test.py               # offline installer and trust checks
 bash ~/.claude/hooks/git-policy-test.sh   # the hook's own tests
 bash ~/.claude/hooks/checkout-lease-test.sh
 bash ~/.claude/hooks/test-slot-test.sh
@@ -142,7 +160,7 @@ bash shared-check-test.sh                 # shared-check.sh's CI warnings
 bash evals/evals-test.sh                  # the evals' runner and checks; runs no model
 ```
 
-CI (`.github/workflows/checks.yml`) runs the seven test scripts on macOS and Ubuntu, and the shared-block
+CI (`.github/workflows/checks.yml`) runs the eight test scripts on macOS and Ubuntu, and the shared-block
 check against this repository's own copies, on every pull request and push to `main`. It doesn't run the
 mod's tests, which need Claude Code.
 

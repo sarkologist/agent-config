@@ -12,7 +12,7 @@
 #
 # Log: $AGENT_FEEDBACK_LOG (default ~/.claude/state/agent-feedback.jsonl), one JSON object a line:
 #   {ts, kind, subject, note, suggestion, command?, session, agent, cwd}
-# session: $AGENT_FEEDBACK_SESSION, else $CLAUDE_CODE_SESSION_ID. cwd: $AGENT_FEEDBACK_CWD, else $PWD.
+# session: $AGENT_FEEDBACK_SESSION, else $CLAUDE_CODE_SESSION_ID or $CODEX_THREAD_ID. cwd: $AGENT_FEEDBACK_CWD, else $PWD.
 # command: $AGENT_FEEDBACK_COMMAND, set by the hooks to the refused command or path.
 # Credentials (in URLs, key=value, --password VALUE, -u user:pass, Bearer, JWTs, known token
 # prefixes) are replaced by REDACTED, and the log is readable by its owner only; still, the log is private: never paste raw
@@ -50,7 +50,7 @@ JQ
 line=$(jq -nc \
   --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg kind "$1" --arg subject "$2" --arg note "$3" \
   --arg suggestion "${4:-}" --arg command "${AGENT_FEEDBACK_COMMAND:-}" \
-  --arg session "${AGENT_FEEDBACK_SESSION:-${CLAUDE_CODE_SESSION_ID:-}}" \
+  --arg session "${AGENT_FEEDBACK_SESSION:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}" \
   --arg agent "${AI_AGENT:-}" --arg cwd "${AGENT_FEEDBACK_CWD:-$PWD}" "$PROG") \
   || { echo "agent-feedback: could not build the entry; not logged" >&2; exit 1; }
 

@@ -1321,6 +1321,28 @@ run_case allow "" Bash "$F" "$(sh_ 'gh pr create --title x --body "my blue heron
 run_case deny 7 Bash "$F" "$(sh_ 'gh pr create -R pub-owner/pub-repo --body "my blue heron"')"
 run_case deny 7 Bash "$F" "$(sh_ 'gh pr create -Rpub-owner/pub-repo --body "quokka"')"
 run_case allow "" Bash "$R" "$(sh_ 'gh pr create -R someone/else --body "my blue heron"')"
+echo "== Codex GitHub connector"
+app=mcp__codex_apps__github
+run_case deny 1 "$app"_merge_pull_request "$F" '{"repository_full_name":"ALICE/other"}'
+run_case deny 1 "$app"_enable_auto_merge "$F" '{"repository_full_name":"Pub-owner/pub-repo"}'
+run_case deny 1 "$app"_enable_auto_merge "$F" '{}'
+run_case allow "" "$app"_merge_pull_request "$R" '{"repository_full_name":"else/where"}'
+run_case deny 2 "$app"_update_ref "$F" '{"repository_full_name":"alice/other","force":false}'
+run_case deny 5 "$app"_update_ref "$F" '{"repository_full_name":"else/where","force":true}'
+run_case deny 7 "$app"_dismiss_pull_request_review "$F" '{"review_id":"id","message":"quokka"}'
+run_case allow "" "$app"_dismiss_pull_request_review "$F" '{"review_id":"id","message":"fixed"}'
+reason=$(jq -nc --arg t "$app"_merge_pull_request '{tool_name:$t,tool_input:{repository_full_name:"Pub-Owner/pub-repo"}}' | "$SH" "$HOOK" | jq -r .hookSpecificOutput.permissionDecisionReason)
+case $reason in
+  *"allowlisted repo pub-owner/pub-repo;"*) PASS=$((PASS+1)); echo "PASS refusal names the target remote" ;;
+  *) FAIL=$((FAIL+1)); echo "FAIL wrong target in $reason" ;;
+esac
+run_case deny 2 "$app"_create_file "$F" '{"repository_full_name":"alice/other"}'
+run_case deny 7 "$app"_add_comment_to_issue "$F" '{"repo_full_name":"alice/other","comment":"a QUOKKA"}'
+run_case deny 7 "$app"_create_pull_request "$F" '{"repository_full_name":"alice/other","body":"blue heron"}'
+run_case deny 7 "$app"_add_review_to_pr "$F" '{"repo_full_name":"alice/other","comments":[{"body":"Zephyr"}]}'
+run_case allow "" "$app"_update_pull_request "$F" '{"repository_full_name":"alice/other","body":"quokkas"}'
+run_case allow "" "$app"_update_issue "$R" '{"repository_full_name":"else/where","body":"quokka"}'
+run_case allow "" "$app"_search_issues "$R" '{"query":"quokka"}'
 run_case deny 7 Bash "$F" "$(sh_ 'gh pr comment https://github.com/alice/other/pull/3 --body "quokka"')"
 run_case deny 7 Bash "$F" "$(sh_ 'gh issue comment https://github.com/alice/other/issues/3 -b quokka')"
 run_case allow "" Bash "$F" "$(sh_ 'gh issue comment https://github.com/bob/x/issues/3 -b quokka')"

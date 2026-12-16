@@ -52,6 +52,8 @@
 # Input: hook JSON on stdin. Output: one deny JSON line when a rule fires, else nothing.
 # Each denial is also logged by agent-feedback.sh, beside this script, if it is there.
 # Always exits 0; internal errors (bad JSON, missing git/jq) allow silently.
+# Codex GitHub connector: check model calls for merges and private words and route writes to
+# allowlisted git refs through local git. Direct clicks in apps do not go through tool hooks.
 # Also handles MultiEdit/NotebookEdit and Codex shell tools named shell/local_shell/exec_command.
 #
 # Registration: reference/claude-settings.example.json (Claude Code) and codex/hooks.example.json
@@ -81,13 +83,28 @@ data=$(jq -r '
            elif . == null then "" else tostring end;
   (.tool_input) as $raw
   | ($raw | if type == "object" then . else {} end) as $ti
-  | @sh "SID=\(.session_id | str) TOOL=\(.tool_name | str) HCWD=\(.cwd | str) WDIR=\($ti.workdir | str) CMD=\(($ti.command // $ti.cmd) | str) FPATH=\(($ti.file_path // $ti.notebook_path) | str) PATCH=\([$ti.command, $ti.patch, $ti.input, $raw] | map(select(type == "string" and . != "")) | (.[0] // ""))"
+  | if (.tool_name | str | startswith("mcp__codex_apps__github_")) then
+      ($ti.repository_full_name // $ti.repo_full_name // "") as $repo
+      | ([$ti | del(.repository_full_name,.repo_full_name) | .. | strings] | join("\n")) as $text
+      | @sh "SID=\(.session_id | str) TOOL=\(.tool_name) HCWD=\(.cwd | str) GH_TARGET=\($repo | str) GH_TEXT=\($text) GH_FORCE=\($ti.force == true)"
+    else @sh "SID=\(.session_id | str) TOOL=\(.tool_name | str) HCWD=\(.cwd | str) WDIR=\($ti.workdir | str) CMD=\(($ti.command // $ti.cmd) | str) FPATH=\(($ti.file_path // $ti.notebook_path) | str) PATCH=\([$ti.command, $ti.patch, $ti.input, $raw] | map(select(type == "string" and . != "")) | (.[0] // ""))" end
 ' 2>/dev/null) || exit 0
 [ -n "$data" ] || exit 0
-SID= TOOL= HCWD= WDIR= CMD= FPATH= PATCH=
+SID= TOOL= HCWD= WDIR= CMD= FPATH= PATCH= connector=
 eval "$data"
 
 case $TOOL in
+  mcp__codex_apps__github_*)
+    # Keep the body out of the refusal log and the shell parser.
+    CMD=$TOOL
+    action=${TOOL#mcp__codex_apps__github_}
+    action=${action#_}
+    case $action in
+      merge_pull_request|enable_auto_merge) connector=merge ;;
+      create_branch|create_file|delete_file|update_file|update_ref|create_commit|create_blob|create_tree) connector=push ;;
+      create_issue|update_issue|add_comment_to_issue|update_issue_comment|create_pull_request|update_pull_request|add_review_to_pr|dismiss_pull_request_review|reply_to_review_comment|update_review_comment|label_pr|add_issue_labels) connector=text ;;
+      *) exit 0 ;;
+    esac ;;
   Bash|shell|local_shell|exec_command|Edit|Write|MultiEdit|NotebookEdit|apply_patch) ;;
   *) exit 0 ;;
 esac
@@ -292,7 +309,7 @@ esac
 # ---------------------------------------------------------------- shell commands
 [ -n "$CMD" ] || exit 0
 prefilter='git|>|(^|[^A-Za-z0-9_])(gh|tee|mv|cp|rm|rmdir|sed|perl|touch|truncate|ln|mkdir|rsync|install|dd)($|[^A-Za-z0-9_])|Begin Patch'
-[[ $CMD =~ $prefilter ]] || exit 0
+[ -n "$connector" ] || [[ $CMD =~ $prefilter ]] || exit 0
 command -v git >/dev/null 2>&1 || GIT_MISSING=1
 
 # Tokenizer (awk, linear time). Splits into segments on ; && || | & newline ( ) { } $( ` ,
@@ -701,6 +718,34 @@ priv_hit() {  # priv_hit < TEXT -> 0 and PRIV_TERM, the first listed word or phr
 priv_msg() {  # priv_msg WHAT WHERE -> rule 7
   deny 7 "$1 would publish '$PRIV_TERM' to $2, and that is on the user's private list ($PRIV_FILE); leave it out or describe it in general terms, or ask the user"
 }
+# A connector call names its remote directly. Never infer it from the session checkout.
+if [ -n "$connector" ]; then
+  if [ "$action" = update_ref ] && [ "$GH_FORCE" = true ]; then
+    deny 5 "$TOOL with force can overwrite remote history; push without force"
+    emit
+  fi
+  if slug "$GH_TARGET"; then
+    # Loading remotes in slug_hit also sets SLUG.
+    where="allowlisted repo $SLUG"
+    slug_hit "$SLUG" || exit 0
+  else
+    al_load
+    [ "$NAL" -gt 0 ] || exit 0
+    where="an unknown repo while some are allowlisted"
+  fi
+  case $connector in
+    merge) deny 1 "$TOOL would merge into $where; leave the merge to the user" ;;
+    push) deny 2 "$TOOL would write directly to $where; use local git so branch, push consent and private words can be checked" ;;
+    text)
+      priv_load
+      if [ -n "$PRIV_PAT" ] && printf '%s\n' "$GH_TEXT" | priv_hit; then
+        deny 7 "$TOOL would publish a private term to $where; remove it before posting"
+      fi ;;
+  esac
+  [ -n "$DENY_N" ] && emit
+  exit 0
+fi
+
 # priv_target RC WHAT: rule 7 for a hit in text gh sends to the repository repo_hit (or api_repo_hit)
 # answered RC for: an allowlisted one, or one it cannot name while any is allowlisted
 priv_target() {

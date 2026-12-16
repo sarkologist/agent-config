@@ -11,7 +11,7 @@ T=$(mktemp -d "${TD%/}/interview-test.XXXXXX") || exit 2
 
 export AGENT_FEEDBACK_LOG=$T/feedback.jsonl AGENT_FEEDBACK_STATE=$T/state CLAUDE_PROJECTS=$T/projects
 export CLAUDE_BIN=$T/fake-claude PACE_BIN=$T/fake-pace
-unset INTERVIEW_MODEL CLAUDE_CODE_SESSION_ID AGENT_FEEDBACK_SESSION AGENT_FEEDBACK_CWD AGENT_FEEDBACK_COMMAND
+unset CODEX_THREAD_ID INTERVIEW_MODEL CLAUDE_CODE_SESSION_ID AGENT_FEEDBACK_SESSION AGENT_FEEDBACK_CWD AGENT_FEEDBACK_COMMAND
 
 # fake claude: records its arguments, cwd and PACE_JOB; answers, or fails if $T/claude-fails exists
 cat > "$T/fake-claude" <<EOF
@@ -51,6 +51,10 @@ transcript() {  # transcript ID old|fresh
 }
 
 echo "== agent-feedback.sh"
+CODEX_THREAD_ID=thread AGENT_FEEDBACK_LOG=$T/codex fb harness x y >/dev/null
+check "feedback uses the Codex thread" [ "$(jq -r .session "$T/codex")" = thread ]
+CODEX_THREAD_ID=thread AGENT_FEEDBACK_SESSION=override AGENT_FEEDBACK_LOG=$T/override fb rule x y >/dev/null
+check "explicit session still wins" [ "$(jq -r .session "$T/override")" = override ]
 out=$(AGENT_FEEDBACK_SESSION=s1 fb rule "AGENTS.md: stage explicit paths" "had to list 40 files" "allow a pathspec file")
 check "logs and says so" [ "$out" = logged ]
 check "entry has kind, subject, note, suggestion, session, cwd" \
