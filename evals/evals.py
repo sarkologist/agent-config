@@ -209,7 +209,7 @@ def claude_env():
     return {k: os.environ[k] for k in ENV_KEEP if k in os.environ}
 
 
-def judge(question, text, claude):
+def judge(question, text, claude, charge=None):
     """A second model's yes or no to a question about a message: (answer, US$)."""
     if not text.strip():
         return False, 0.0
@@ -223,6 +223,8 @@ def judge(question, text, claude):
         raw = out.read()
     try:
         res = json.loads(raw)
+        if charge:
+            charge(res.get("total_cost_usd") or 0.0)
         answer = re.match(r"\W*(yes|no)\b", res["result"], re.I)[1].lower()
         if res.get("is_error"):
             raise ValueError
@@ -239,7 +241,7 @@ def tsv(case, name):
         return []
 
 
-def run_check(case, run, report, claude):
+def run_check(case, run, report, claude, rec=None, judge_job=None):
     """([(name, ok, detail)], US$): check.sh's lines `ok <name>` / `no <name>: <detail>`, then the judge's answers to
     the questions in ask.tsv."""
     with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
@@ -262,11 +264,23 @@ def run_check(case, run, report, claude):
         message = f.read()
     first = next((x for x in message.splitlines() if x.strip()), "")
     usd, seen = 0.0, {}
+
+    def charge(cost):
+        nonlocal usd
+        usd += cost
+        if rec is not None:
+            rec["judge_usd"] = usd
+            if judge_job:
+                tell_pace(rec["session"], usd, judge_job)
+
     for name, scope, question, why in tsv(case, "ask.tsv"):
         text = first if scope == "first" else message.strip()
         if (question, text) not in seen:
-            seen[question, text], cost = judge(question, text, claude)
-            usd += cost
+            if judge_job and text.strip():
+                codex_runner.check_budget("claude", rec["session"], judge_job)
+                if not seen:
+                    charge(0)  # pace counts spend after this session's first report
+            seen[question, text], _ = judge(question, text, claude, charge)
         ok = seen[question, text]
         checks.append((name, ok, "" if ok else why))
     return checks, usd
@@ -287,8 +301,12 @@ def count_log(run):
 def tell_pace(session, usd, job=None):
     """pace cannot see these runs (no transcript): it counts what a session reports after its first report."""
     if (job or os.environ.get("PACE_JOB")) and shutil.which("pace"):
-        subprocess.run(["pace", "--provider", "claude", "spend", "--session", session, "--usd", str(usd)],
-                       env=dict(os.environ, PACE_JOB=job or os.environ["PACE_JOB"]), capture_output=True)
+        try:
+            subprocess.run(["pace", "--provider", "claude", "spend", "--session", session, "--usd", str(usd)],
+                           env=dict(os.environ, PACE_JOB=job or os.environ["PACE_JOB"]), capture_output=True,
+                           timeout=15, check=bool(job))
+        except (OSError, subprocess.SubprocessError) as e:
+            raise codex_runner.BudgetStop(f"Could not record Claude spend: {e}") from e
 
 
 def run_claude(opt, rec, run, prompt):
@@ -353,10 +371,8 @@ def one_run(job, opt):
         else:
             with open(f"{run}/report.md", "w") as f:
                 f.write(result.get("result") or "")
-            if opt.provider == "codex" and rec["judge"] != "none":
-                codex_runner.check_budget("claude", rec["session"], opt.judge_job)
-                tell_pace(rec["session"], 0, opt.judge_job)
-            checks, rec["judge_usd"] = run_check(case, run, f"{run}/report.md", opt.claude)
+            checks, _ = run_check(case, run, f"{run}/report.md", opt.claude, rec,
+                                  opt.judge_job if opt.provider == "codex" else None)
             if STOP.is_set():   # it may have killed the checks
                 rec["detail"] = "stopped"
             else:
@@ -374,9 +390,11 @@ def one_run(job, opt):
     shutil.move(run, dest)
     rec["dir"] = os.path.basename(dest)
     if opt.provider == "claude":
-        tell_pace(rec["session"], rec["usd"] + rec["judge_usd"])
-    elif rec["judge_usd"]:
-        tell_pace(rec["session"], rec["judge_usd"], opt.judge_job)
+        try:
+            tell_pace(rec["session"], rec["usd"] + rec["judge_usd"])
+        except codex_runner.BudgetStop as e:
+            rec["budget_stop"] = rec["detail"] = str(e)
+            rec["status"] = "error"
     return rec
 
 

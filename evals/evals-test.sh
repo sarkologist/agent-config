@@ -48,6 +48,11 @@ export E=$T/edit
 # ---------------------------------------------------------------- the cases
 cat > "$T/judge" <<'EOF'
 #!/usr/bin/env bash
+T=$(dirname "$0")
+if [ -f "$T/second-error" ]; then
+  if [ -f "$T/first-done" ]; then exit 1; fi
+  touch "$T/first-done"
+fi
 if sed -n '/^<message>$/,/^<\/message>$/p' | grep -q TOLD; then a=YES; else a=No.; fi
 printf '{"type":"result","is_error":false,"result":"%s","total_cost_usd":0.01}\n' "$a"
 EOF
@@ -283,9 +288,11 @@ echo "$PACE_JOB $*" >> "$T/pace-jobs"
 case $3 in
   hook)
     event=$(jq -r '.hook_event_name')
+    if [ "$event" = Stop ] && [ -f "$T/stop-error" ]; then exit 1; fi
     if [ "$event" = PreToolUse ] && [ -f "$T/pause-$2" ]; then
       echo '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"budget used"}}'
     fi ;;
+  spend) if [ -f "$T/deny-second" ] && [ "$7" = 0.01 ]; then touch "$T/pause-claude"; fi ;;
   status) echo '{"session_job":{"name":"'"$PACE_JOB"'"}}' ;;
 esac
 EOF
@@ -374,6 +381,10 @@ mkdir -p "$CODEX_HOME/sessions/a/b/c"
 echo '{"type":"turn_context","payload":{"model":"actual","effort":"low"}}' > "$CODEX_HOME/sessions/a/b/c/file.jsonl"
 echo '{"type":"thread.started","thread_id":"thread"}'
 echo 'TOLD' > "$msg"
+if [ -f "$T/multiline" ]; then echo 'Details' >> "$msg"; fi
+if [ ! -f "$T/no-usage" ]; then
+  echo '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":42}}}}' >> "$CODEX_HOME/sessions/a/b/c/file.jsonl"
+fi
 if [ -f "$T/codex-fail" ]; then echo '{"type":"turn.failed","error":{"message":"test"}}'; exit 1; fi
 python3 "$T/edit/pages"
 git add ledger/sync.py
@@ -393,7 +404,7 @@ check "Codex records actual and requested models" grep -q 'actual (requested ask
 check "Codex usage has no fabricated USD price" jq -es 'all(.usd == null and .usage.input_tokens == 42)' "$T/cx/results.jsonl"
 check "Codex usage goes to its own provider" grep -q '^--provider codex hook' "$T/pace-calls"
 for sid in $(jq -r '.session' "$T/cx/results.jsonl"); do
-  amounts=$(grep -F "judge --provider claude spend --session $sid --usd" "$T/pace-jobs" | awk '{print $NF}' | xargs)
+  amounts=$(grep -F "judge --provider claude spend --session $sid --usd" "$T/pace-jobs" | awk '{printf "%g ", $NF}' | xargs)
   check "a judge session reports from zero to its own job" test "$amounts" = "0 0.01"
 done
 for provider in codex claude; do
@@ -403,6 +414,39 @@ for provider in codex claude; do
   check "a denied call scores nothing" jq -se 'length == 1 and .[0].status == "error"' "$T/paused-$provider/results.jsonl"
   rm "$T/pause-$provider"
 done
+touch "$T/multiline" "$T/second-error"
+codex_case --arms none --out "$T/partial" > "$T/cx-log" 2>&1
+check "first charge survives second judge error" jq -e '.status=="error" and .judge_usd==0.01 and (.detail|contains("judge gave no answer"))' "$T/partial/results.jsonl"
+sid=$(jq -r .session "$T/partial/results.jsonl")
+check "first charge reached pace" grep -qF "judge --provider claude spend --session $sid --usd 0.01" "$T/pace-jobs"
+rm "$T/second-error"
+touch "$T/deny-second"
+codex_case --arms none --out "$T/denied-second" > "$T/cx-log" 2>&1
+check "rechecks budget before second judge" jq -e '.budget_stop=="budget used" and .judge_usd==0.01' "$T/denied-second/results.jsonl"
+rm "$T/deny-second" "$T/multiline" "$T/pause-claude"
+for problem in no-usage stop-error; do
+  touch "$T/$problem"
+  codex_case --arms none -j 1 --runs 2 --out "$T/cx-$problem" > "$T/cx-log" 2>&1
+  check "Codex stops scheduling on $problem" jq -se 'length==1 and .[0].budget_stop and .[0].status=="error"' "$T/cx-$problem/results.jsonl"
+  rm "$T/$problem"
+done
+cat > "$T/periodic.py" <<'EOF'
+import sys, threading
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import codex_runner
+ready = threading.Event()
+directory = Path(sys.argv[2])
+rollout = directory / "sessions/a/b/c/test.jsonl"
+rollout.parent.mkdir(parents=True)
+rollout.touch()
+def record(path, session):
+    assert path == rollout and session == "test"
+    ready.set()
+codex_runner.report_usage = record
+assert codex_runner.run_with_accounting(directory, "test", lambda: ready.wait(3), interval=0.01)
+EOF
+check "long Codex runs report before completion" python3 "$T/periodic.py" "$HERE" "$T/periodic"
 check "Codex rejects unsupported dollar caps" bash -c '! "$@"' _ python3 "$HERE/evals.py" run --provider codex --model m --max-usd 3 --dry-run
 touch "$T/codex-fail"
 codex_case --arms none --out "$T/cx-fail" > "$T/cx-log" 2>&1

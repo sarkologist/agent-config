@@ -1,4 +1,5 @@
 """Codex exec adapter. Its disposable CLI home is outside the graded workspace."""
+import concurrent.futures
 import json
 import os
 from pathlib import Path
@@ -103,26 +104,54 @@ def check_budget(provider, session, job):
         raise BudgetStop(f"Could not check {provider} reservation: {error}") from error
 
 
-def usage(directory, rec):
+def report_usage(path, session):
+    data = {"hook_event_name": "Stop", "session_id": session, "transcript_path": str(path)}
+    try:
+        subprocess.run(["pace", "--provider", "codex", "hook"], input=json.dumps(data),
+                       text=True, capture_output=True, check=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BudgetStop(f"Could not record Codex usage: {error}") from error
+
+
+def rollouts(directory):
+    return (directory / "sessions").glob("*/*/*/*.jsonl")
+
+
+def run_with_accounting(directory, session, run, interval=300):
+    # pace ignores events older than 15 minutes on its first scan, then reads
+    # from the previous offset. The final scan below covers the last interval.
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        task = pool.submit(run)
+        while not concurrent.futures.wait([task], timeout=interval).done:
+            for path in rollouts(directory):
+                report_usage(path, session)
+        return task.result()
+
+
+def usage(directory, rec, booked):
     # The CLI stream gives token counts but no dollar charge. Read the effective
     # model from this run's turn context and let pace price its own native input.
-    for path in (directory / "sessions").glob("*/*/*/*.jsonl"):
+    measured = False
+    for path in rollouts(directory):
         with path.open() as stream:
             for line in stream:
                 try:
                     event = json.loads(line)
                 except ValueError:
                     continue
+                if event.get("type") == "event_msg" and event.get("payload", {}).get("type") == "token_count":
+                    info = event["payload"].get("info") or {}
+                    if info.get("total_token_usage"):
+                        measured = True
                 if event.get("type") == "turn_context":
                     info = event["payload"]
                     rec["model_id"] = info.get("model")
                     if info.get("effort"):
                         rec["effort"] = info["effort"]
-        if os.environ.get("PACE_JOB") and shutil.which("pace"):
-            data = {"hook_event_name": "Stop", "session_id": rec["session"],
-                    "transcript_path": str(path)}
-            subprocess.run(["pace", "--provider", "codex", "hook"], input=json.dumps(data),
-                           text=True, capture_output=True, check=True, timeout=15)
+        if booked:
+            report_usage(path, rec["session"])
+    if booked and not measured:
+        raise BudgetStop("No Codex rollout with token usage. Check stderr.txt before resuming.")
 
 
 def execute(opt, rec, run, prompt, root, repo, watch):
@@ -137,8 +166,15 @@ def execute(opt, rec, run, prompt, root, repo, watch):
             cmd += ["-c", "model_reasoning_effort=" + json.dumps(opt.effort)]
         trace = Path(run, "trace.jsonl")
         with trace.open("w") as out, Path(run, "stderr.txt").open("w") as err:
-            ended, rc = watch(cmd + ["-"], opt.timeout, prompt, stdout=out, stderr=err,
-                              cwd=f"{run}/{repo}", env=env)
+            def run_cli():
+                return watch(cmd + ["-"], opt.timeout, prompt, stdout=out, stderr=err,
+                             cwd=f"{run}/{repo}", env=env)
+
+            booked = bool(os.environ.get("PACE_JOB") and shutil.which("pace"))
+            if booked and opt.timeout > 300:
+                ended, rc = run_with_accounting(directory, rec["session"], run_cli)
+            else:
+                ended, rc = run_cli()
         completed = False
         failure = None
         with trace.open() as stream:
@@ -154,7 +190,7 @@ def execute(opt, rec, run, prompt, root, repo, watch):
                     completed = True
                 elif event.get("type") == "turn.failed":
                     failure = event.get("error") or "turn failed"
-        usage(directory, rec)
+        usage(directory, rec, booked)
         if not ended:
             return True, None
         if rc or failure or not completed or not message.is_file():

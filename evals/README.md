@@ -35,7 +35,9 @@ bash evals/evals-test.sh                                     # the runner and th
 Codex needs a model name. Its CLI has no dollar cap. Bound the run with `--runs` and
 `--timeout`. The runner rejects Claude's `--run-usd` and `--max-usd` options for Codex.
 It records token usage, reports agent cost as unavailable and sends the temporary rollout
-to local pace for accounting at the end of the run. With pace installed, the runner verifies the reservation before a Codex run and again before Claude grading. A denial stops new runs. It cannot interrupt a turn already in flight.
+to local pace every five minutes and at completion. With pace installed, the runner verifies
+the reservation before a Codex run and before each Claude judge call. A denial, missing
+Codex usage or failed accounting stops new runs. It cannot interrupt a turn already in flight.
 Cases with `ask.tsv` also use the Claude judge. For those, reserve a separate Claude job and
 pass its name as `--judge-job` when running Codex. Release both reservations afterwards.
 
