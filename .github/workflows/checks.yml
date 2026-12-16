@@ -63,7 +63,7 @@ jobs:
         run: |
           targets=$RUNNER_TEMP/targets
           printf '%s\t-\tgit-basics pr-workflow\n' "$GITHUB_WORKSPACE" > "$targets"
-          printf '%s\t-\tgit-basics\n' "$GITHUB_WORKSPACE/codex" >> "$targets"
+          printf '%s\t-\tagent-basics git-basics\n' "$GITHUB_WORKSPACE/codex" "$GITHUB_WORKSPACE/claude/CLAUDE.md" >> "$targets"
           ./shared-check.sh "$targets"
       - name: shared-check fails on an empty targets file
         run: |

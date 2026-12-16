@@ -52,6 +52,21 @@ under, the rules they share, and the checks that keep the setup honest.
 - **`link.sh`** links each file into place where the reading app follows symlinks and keeps a checked
   copy where it does not. Which is which was tested, since a wrong link fails silently.
 
+## What each client loads
+
+| Scope | Source | How it reaches a session |
+|---|---|---|
+| Both providers | `shared/agent-basics.md`, `shared/git-basics.md` | Identical blocks in both instruction files, checked by `shared-check.sh` in CI |
+| Both providers | `common/hooks/` | The old paths under `claude/hooks/` are links, so installed commands and their trust keys stay the same |
+| Claude Code | `claude/CLAUDE.md`, Claude settings | Claude-specific instructions, desktop section and hook registration |
+| Codex | `codex/AGENTS.md`, `codex/rules/`, `codex/hooks.example.json` | Codex-specific instructions, desktop section, command rules and hook registration |
+| Repositories with a pull request workflow | `shared/pr-workflow.md` | Copied into those repositories, independently of provider |
+
+Each client reads its own complete instructions. A desktop section describes tools available
+in that app. A [headless eval](evals/README.md) can see the words but cannot exercise those tools.
+
+## Installed files
+
 Global configuration for Claude Code and Codex, under version control. `claude/X` belongs at
 `~/.claude/X` and `codex/X` at `~/.codex/X`. Where the reader follows symlinks, the live path is a
 link into this repo. Where it does not, the live file stays a real file and this repo holds a copy
@@ -62,13 +77,13 @@ that `./link.sh` checks against it.
 | `claude/hooks/git-policy.sh` | file link | Claude Code and Codex PreToolUse |
 | `claude/hooks/git-policy-test.sh` | file link | run by hand |
 | `claude/hooks/checkout-lease.sh` (+ `-test.sh`) | file link | Claude Code and Codex PreToolUse and SessionEnd hook: refuses a second session's edits in a checkout another session changed in the last 20 minutes |
-| `claude/hooks/test-slot.sh` (+ `-test.sh`) | file link | agents (rule in `codex/AGENTS.md`), and the Claude Code and Codex Stop hook (`test-slot.sh hook`): updates a free slot to the default branch, tells a session when the test it put there is out of date |
+| `claude/hooks/test-slot.sh` (+ `-test.sh`) | file link | agents (rule in `shared/agent-basics.md`), and the Claude Code and Codex Stop hook (`test-slot.sh hook`): updates a free slot to the default branch, tells a session when the test it put there is out of date |
 | `claude/skills/test-slot/` | directory link | Claude Code, as a plugin: any folder in `~/.claude/skills` with a `.claude-plugin/plugin.json` loads in every session. Runs `test-slot.sh` |
 | `claude/hooks/chrome-window.sh` (+ `-test.sh`) | file link | Claude Code PreToolUse hook for `mcp__claude-in-chrome__*`: opens Chrome in the background when it has no window |
 | `claude/skills/eval-building/` | directory link | Claude Code and Codex, as a skill each loads when building or changing evals, benchmarks or graders: the practices learned building a benchmark of real bug-fix PRs |
-| `claude/hooks/agent-feedback.sh` | file link | agents (rule in `codex/AGENTS.md`), both hooks and `feedback/interview.sh`: appends to `~/.claude/state/agent-feedback.jsonl` |
-| `claude/CLAUDE.md` | file link | Claude Code; imports `~/.codex/AGENTS.md` |
-| `codex/AGENTS.md` | file link | Codex, and Claude Code through that import |
+| `claude/hooks/agent-feedback.sh` | file link | agents (rule in `shared/agent-basics.md`), both hooks and `feedback/interview.sh`: appends to `~/.claude/state/agent-feedback.jsonl` |
+| `claude/CLAUDE.md` | file link | Claude Code |
+| `codex/AGENTS.md` | file link | Codex |
 | `codex/rules/` | directory link | Codex (ignores a symlinked `.rules` file). Only `policy.rules`, the forbidden commands, is tracked; Codex appends every "always allow" approval to `default.rules` in the same folder, which is ignored. |
 | `codex/skills/anki-cloze-cards/` | directory link | Codex (ignores a symlinked `SKILL.md`) |
 

@@ -83,7 +83,12 @@ while IFS=$'\t' read -r dir ref blocks || [ -n "$dir" ]; do   # || keeps an unte
   case $dir in ''|'#'*) continue ;; esac
   [ -n "$blocks" ] || { echo "BADLINE  $dir: want DIR<TAB>REF<TAB>BLOCKS"; bad=1; continue; }
   dir=${dir/#\~/$HOME}
-  if [ "$ref" = - ]; then text=$(cat "$dir/AGENTS.md" 2>/dev/null) || text=
+  file=AGENTS.md
+  if [ "$ref" = - ] && [ "${dir##*/}" = CLAUDE.md ]; then
+    file=CLAUDE.md
+    dir=${dir%/*}
+  fi
+  if [ "$ref" = - ]; then text=$(cat "$dir/$file" 2>/dev/null) || text=
   else text=$(git -C "$dir" show "$ref:AGENTS.md" 2>/dev/null) || text=
   fi
   for b in $blocks; do
@@ -91,10 +96,10 @@ while IFS=$'\t' read -r dir ref blocks || [ -n "$dir" ]; do   # || keeps an unte
       '$0 == c { f = 0 } f { l[++k] = $0 } $0 == o { f = 1; n++ }
        END { if (n != 1) exit 1; a = 1; while (a <= k && l[a] == "") a++
              while (k >= a && l[k] == "") k--; for (i = a; i <= k; i++) print l[i] }') || {
-      echo "MISSING  $b in $dir/AGENTS.md ($ref)"; bad=1; continue; }
+      echo "MISSING  $b in $dir/$file ($ref)"; bad=1; continue; }
     n=$((n+1))
     [ "$got" = "$(cat "$R/shared/$b.md")" ] && continue
-    echo "DIFFERS  $b in $dir/AGENTS.md ($ref):"
+    echo "DIFFERS  $b in $dir/$file ($ref):"
     diff <(printf '%s\n' "$got") "$R/shared/$b.md" | sed 's/^/    /'
     bad=1
   done
