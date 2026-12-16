@@ -12,7 +12,7 @@ trap 'rm -rf "${T:?}"' EXIT
 export TEST_SLOT_ROOT=$T/slots TEST_SLOT_STATE=$T/state
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-unset CLAUDE_CODE_SESSION_ID TEST_SLOT_SESSION
+unset CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID TEST_SLOT_SESSION
 
 PASS=0 FAIL=0
 ok() { if [ "$2" = 0 ]; then PASS=$((PASS+1)); echo "PASS $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; [ -n "$OUT" ] && echo "     $OUT"; fi; }
@@ -43,6 +43,14 @@ q git -C "$R" worktree add -b feat-a "$A"
 q git -C "$R" worktree add -b feat-b "$B"
 commit "$A" x.js from-a
 commit "$B" x.js from-b
+
+echo "== Codex ownership"
+CODEX_THREAD_ID=one slot "" "$A" put; t "first thread puts a build" test $RC = 0
+CODEX_THREAD_ID=two slot "" "$A" put; t "another thread in the same checkout cannot replace it" test $RC = 1
+CODEX_THREAD_ID=two slot "" "$A" release; t "or release it" test $RC = 1
+CODEX_THREAD_ID=one slot "" "$R" status; t "the same thread owns it across worktrees" has "session one (this one)"
+CODEX_THREAD_ID=one slot "" "$R" release; t "owner can release" test $RC = 0
+rm -rf "$S" "$TEST_SLOT_STATE/my ext"
 
 echo "== put"
 slot s1 "$R" status;                    t "no slot yet" has "no test slot yet"

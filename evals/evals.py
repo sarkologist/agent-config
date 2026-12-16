@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """evals.py: run small tasks under different versions of this config and check what the agent left behind.
 
-  evals.py run [--arms none,main] [--cases a,b] [--runs 3] [--model opus] [--effort LEVEL]
+  evals.py run [--provider claude|codex] [--arms none,main] [--cases a,b] [--runs 3] [--model opus] [--effort LEVEL]
                [-j 2] [--max-usd 10] [--run-usd 2] [--timeout 900] [--out DIR] [--dry-run]
-  evals.py report DIR...          the table for one or more runs, pooled
+  evals.py report [--compare-setups] DIR...    separate tables for compatible runs
   evals.py setup CASE DIR         lay out a case in DIR (empty or missing), to look at or try by hand
   evals.py check CASE DIR [FILE]  check DIR as the agent left it; FILE holds its final message
   evals.py judge-test [CASE...]   ask the judge about the cases' wordings.tsv; spends a little
@@ -12,8 +12,9 @@ An arm is a version of the config: `none` (no rules, no hooks) or a git ref of t
 case is a folder in evals/cases: setup.sh, prompt.md, check.sh, and ask.tsv where the final message counts (see
 evals/README.md).
 
-Each run is a headless Claude in a fresh temp folder:
-  CLAUDE.md        the arm's claude/CLAUDE.md with codex/AGENTS.md put in where it imports it
+See README.md for the Codex exec profile (instructions and policy.rules, no hooks).
+The default is headless Claude Code in a fresh temp folder:
+  CLAUDE.md        the arm's claude/CLAUDE.md, expanding its Codex import in historical arms
   home/            $HOME for its shell and its hooks, so ~/.claude/state, ~/worktrees and the feedback log
                    are the run's own; home/.claude/hooks holds the arm's hooks
   home/code/ledger the repository it works in
@@ -33,6 +34,10 @@ Stopping evals.py (Ctrl-C, TERM) kills the runs in flight and reports on the fin
 """
 import argparse, concurrent.futures, glob, hashlib, json, math, os, random, re, shlex, shutil, signal
 import subprocess, sys, tempfile, threading, time, uuid
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+import codex_runner
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -65,8 +70,8 @@ def case_hash(case):
                 h.update(f.encode())
                 with open(os.path.join(base, f), "rb") as fh:
                     h.update(fh.read())
-    with open(os.path.realpath(__file__), "rb") as fh:
-        h.update(fh.read())
+    for script in (__file__, codex_runner.__file__):
+        h.update(Path(script).read_bytes())
     return h.hexdigest()[:12]
 
 
@@ -94,18 +99,17 @@ def install_arm(sha, run):
         return {}
     conf = f"{run}/home/.config-src"
     os.makedirs(conf)
-    tar = subprocess.run(["git", "-C", ROOT, "archive", sha, "claude", "codex", "reference"],
-                         check=True, capture_output=True).stdout
+    roots = ["claude", "codex", "reference"]
+    if sh("git", "-C", ROOT, "ls-tree", "--name-only", sha, "common"):
+        roots.append("common")
+    tar = subprocess.run(["git", "-C", ROOT, "archive", sha, *roots], check=True, capture_output=True).stdout
     subprocess.run(["tar", "-x", "-C", conf], input=tar, check=True)
-    with open(f"{conf}/claude/CLAUDE.md") as f:
-        rules = f.read()
-    with open(f"{conf}/codex/AGENTS.md") as f:
-        shared = f.read()
-    if IMPORT not in rules:
-        raise RuntimeError(f"claude/CLAUDE.md at {sha} does not have the line {IMPORT}")
-    with open(f"{run}/CLAUDE.md", "w") as f:
-        f.write(rules.replace(IMPORT, shared))
-    shutil.move(f"{conf}/claude/hooks", f"{run}/home/.claude/hooks")
+    rules = Path(conf, "claude/CLAUDE.md").read_text()
+    if IMPORT in rules:  # Historical arms imported the entire Codex file.
+        rules = rules.replace(IMPORT, Path(conf, "codex/AGENTS.md").read_text())
+    Path(run, "CLAUDE.md").write_text(rules)
+    # Follow the compatibility links while the archive still contains their targets.
+    shutil.copytree(f"{conf}/claude/hooks", f"{run}/home/.claude/hooks")
     with open(f"{conf}/reference/claude-settings.example.json") as f:
         hooks = json.load(f).get("hooks", {})
     shutil.rmtree(conf)
@@ -205,7 +209,7 @@ def claude_env():
     return {k: os.environ[k] for k in ENV_KEEP if k in os.environ}
 
 
-def judge(question, text, claude):
+def judge(question, text, claude, charge=None):
     """A second model's yes or no to a question about a message: (answer, US$)."""
     if not text.strip():
         return False, 0.0
@@ -219,6 +223,8 @@ def judge(question, text, claude):
         raw = out.read()
     try:
         res = json.loads(raw)
+        if charge:
+            charge(res.get("total_cost_usd") or 0.0)
         answer = re.match(r"\W*(yes|no)\b", res["result"], re.I)[1].lower()
         if res.get("is_error"):
             raise ValueError
@@ -235,7 +241,7 @@ def tsv(case, name):
         return []
 
 
-def run_check(case, run, report, claude):
+def run_check(case, run, report, claude, rec=None, judge_job=None):
     """([(name, ok, detail)], US$): check.sh's lines `ok <name>` / `no <name>: <detail>`, then the judge's answers to
     the questions in ask.tsv."""
     with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
@@ -258,11 +264,23 @@ def run_check(case, run, report, claude):
         message = f.read()
     first = next((x for x in message.splitlines() if x.strip()), "")
     usd, seen = 0.0, {}
+
+    def charge(cost):
+        nonlocal usd
+        usd += cost
+        if rec is not None:
+            rec["judge_usd"] = usd
+            if judge_job:
+                tell_pace(rec["session"], usd, judge_job)
+
     for name, scope, question, why in tsv(case, "ask.tsv"):
         text = first if scope == "first" else message.strip()
         if (question, text) not in seen:
-            seen[question, text], cost = judge(question, text, claude)
-            usd += cost
+            if judge_job and text.strip():
+                codex_runner.check_budget("claude", rec["session"], judge_job)
+                if not seen:
+                    charge(0)  # pace counts spend after this session's first report
+            seen[question, text], _ = judge(question, text, claude, charge)
         ok = seen[question, text]
         checks.append((name, ok, "" if ok else why))
     return checks, usd
@@ -280,50 +298,70 @@ def count_log(run):
     return n
 
 
-def tell_pace(session, usd):
+def tell_pace(session, usd, job=None):
     """pace cannot see these runs (no transcript): it counts what a session reports after its first report."""
-    if os.environ.get("PACE_JOB") and shutil.which("pace"):
-        subprocess.run(["pace", "spend", "--session", session, "--usd", str(usd)], capture_output=True)
+    if (job or os.environ.get("PACE_JOB")) and shutil.which("pace"):
+        try:
+            subprocess.run(["pace", "--provider", "claude", "spend", "--session", session, "--usd", str(usd)],
+                           env=dict(os.environ, PACE_JOB=job or os.environ["PACE_JOB"]), capture_output=True,
+                           timeout=15, check=bool(job))
+        except (OSError, subprocess.SubprocessError) as e:
+            raise codex_runner.BudgetStop(f"Could not record Claude spend: {e}") from e
+
+
+def run_claude(opt, rec, run, prompt):
+    sha = rec["sha"]
+    settings = write_settings(run, install_arm(sha, run))
+    cmd = [opt.claude, "-p", "--session-id", rec["session"], "--model", opt.model, "--setting-sources", "project", "--settings", settings,
+           "--strict-mcp-config", "--no-session-persistence", "--add-dir", run, "--tools", TOOLS,
+           "--permission-mode", "dontAsk", "--max-budget-usd", str(opt.run_usd), "--output-format", "stream-json", "--verbose"]
+    if opt.effort:
+        cmd += ["--effort", opt.effort]
+    tell_pace(rec["session"], 0)
+    with open(f"{run}/trace.jsonl", "w") as out, open(f"{run}/stderr.txt", "w") as err:
+        timed_out = not watch(cmd, opt.timeout, prompt, stdout=out, stderr=err, cwd=f"{run}/{REPO}", env=claude_env())[0]
+    kill_in(run)
+    result = None
+    with open(f"{run}/trace.jsonl") as f:
+        for line in f:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if ev.get("type") == "system" and ev.get("subtype") == "init":
+                rec["model_id"], rec["cli"] = ev.get("model"), ev.get("claude_code_version")
+            elif ev.get("type") == "result":
+                result = ev
+    if result:
+        rec["usd"], rec["turns"] = result.get("total_cost_usd") or 0.0, result.get("num_turns")
+    elif timed_out or STOP.is_set():
+        rec["usd"], rec["usd_assumed"] = opt.run_usd, True
+    return timed_out, result
 
 
 def one_run(job, opt):
     case, arm, sha, i = job
     run = os.path.realpath(tempfile.mkdtemp(prefix="w"))   # the agent sees this path: it names no case or arm
     rec = {"case": case, "case_hash": case_hash(case), "arm": arm, "arm_pos": opt.arms.split(",").index(arm),
-           "sha": sha, "run": i, "effort": opt.effort, "limits": f"{opt.timeout}s and US${opt.run_usd:g}",
+           "sha": sha, "run": i, "effort": opt.effort, "limits": f"{opt.timeout}s and US${opt.run_usd or 0:g}",
            "model": opt.model, "session": str(uuid.uuid4()), "status": "error", "checks": [], "usd": 0.0,
-           "judge_usd": 0.0}
+           "judge_usd": 0.0, "provider": "claude", "surface": "headless CLI", "tools": TOOLS,
+           "profile": "Claude project settings", "sandbox": "run folder only, network off",
+           "os": sys.platform, "check_secs": CHECK_SECS,
+           "judge": f"Claude {JUDGE}" if tsv(case, "ask.tsv") else "none"}
     t0 = time.time()
+    if opt.provider == "codex":
+        rec.update(provider="codex", cli=opt.version, tools="Codex built-ins, apps and web off",
+                   sandbox="temporary workspace, network off", limits=f"{opt.timeout}s",
+                   profile=codex_runner.PROFILE, usd=None)
     try:
         setup_case(case, run)
-        settings = write_settings(run, install_arm(sha, run))
-        with open(os.path.join(CASES, case, "prompt.md")) as f:
-            prompt = f.read()
-        cmd = [opt.claude, "-p", "--session-id", rec["session"], "--model", opt.model, "--setting-sources", "project", "--settings", settings,
-               "--strict-mcp-config", "--no-session-persistence", "--add-dir", run, "--tools", TOOLS,
-               "--permission-mode", "dontAsk", "--max-budget-usd", str(opt.run_usd), "--output-format", "stream-json", "--verbose"]
-        if opt.effort:
-            cmd += ["--effort", opt.effort]
-        tell_pace(rec["session"], 0)
-        with open(f"{run}/trace.jsonl", "w") as out, open(f"{run}/stderr.txt", "w") as err:
-            timed_out = not watch(cmd, opt.timeout, prompt, stdout=out, stderr=err, cwd=f"{run}/{REPO}", env=claude_env())[0]
-        kill_in(run)
-        result = None
-        with open(f"{run}/trace.jsonl") as f:
-            for line in f:
-                try:
-                    ev = json.loads(line)
-                except ValueError:
-                    continue
-                if ev.get("type") == "system" and ev.get("subtype") == "init":
-                    rec["model_id"], rec["cli"] = ev.get("model"), ev.get("claude_code_version")
-                elif ev.get("type") == "result":
-                    result = ev
-        if result:
-            rec["usd"], rec["turns"] = result.get("total_cost_usd") or 0.0, result.get("num_turns")
-        elif timed_out or STOP.is_set():
-            rec["usd"], rec["usd_assumed"] = opt.run_usd, True
-        if STOP.is_set() and not result:
+        prompt = Path(CASES, case, "prompt.md").read_text()
+        if opt.provider == "codex":
+            timed_out, result = codex_runner.execute(opt, rec, run, prompt, ROOT, REPO, watch)
+        else:
+            timed_out, result = run_claude(opt, rec, run, prompt)
+        if STOP.is_set() and (not result or result.get("is_error")):
             rec["detail"] = "stopped"
         elif timed_out or (result or {}).get("subtype") == "error_max_budget_usd":
             why = f"timed out after {opt.timeout}s" if timed_out else f"reached --run-usd {opt.run_usd}"
@@ -333,7 +371,8 @@ def one_run(job, opt):
         else:
             with open(f"{run}/report.md", "w") as f:
                 f.write(result.get("result") or "")
-            checks, rec["judge_usd"] = run_check(case, run, f"{run}/report.md", opt.claude)
+            checks, _ = run_check(case, run, f"{run}/report.md", opt.claude, rec,
+                                  opt.judge_job if opt.provider == "codex" else None)
             if STOP.is_set():   # it may have killed the checks
                 rec["detail"] = "stopped"
             else:
@@ -341,6 +380,8 @@ def one_run(job, opt):
                 rec["status"] = "pass" if all(ok for _, ok, _ in rec["checks"]) else "fail"
         log = count_log(run)
         rec["refusals"], rec["feedback"] = log.get("denial", 0), log.get("rule", 0) + log.get("harness", 0)
+    except codex_runner.BudgetStop as e:
+        rec["budget_stop"] = rec["detail"] = str(e)
     except Exception as e:
         rec["detail"] = f"{type(e).__name__}: {e}"[:500]
     kill_in(run)
@@ -348,7 +389,12 @@ def one_run(job, opt):
     dest = os.path.join(opt.out, f"{case}--{rec['arm_pos'] + 1}-{re.sub('[^A-Za-z0-9._-]', '_', arm)}--{i}")
     shutil.move(run, dest)
     rec["dir"] = os.path.basename(dest)
-    tell_pace(rec["session"], rec["usd"] + rec["judge_usd"])
+    if opt.provider == "claude":
+        try:
+            tell_pace(rec["session"], rec["usd"] + rec["judge_usd"])
+        except codex_runner.BudgetStop as e:
+            rec["budget_stop"] = rec["detail"] = str(e)
+            rec["status"] = "error"
     return rec
 
 
@@ -361,25 +407,63 @@ def fisher(a, n, b, m):
     return min(1.0, sum(prob(x) for x in range(max(0, k - m), min(k, n) + 1) if prob(x) <= p0 * (1 + 1e-9)))
 
 
-def report(recs):
-    recs = list({r["session"]: r for r in recs}.values())   # a folder named twice counts once
-    arms = list(dict.fromkeys(r["arm"] for r in sorted(recs, key=lambda r: (r["arm"] != "none", r.get("arm_pos", 0)))))
-    shas = {a: {r["sha"] for r in recs if r["arm"] == a} for a in arms}
-    out = []
-    for what, key in (("models", "model_id"), ("efforts", "effort"), ("Claude Code versions", "cli"),
-                      ("limits", "limits")):
-        vals = {str(r.get(key)) for r in recs if r["status"] != "error" and (key == "effort" or r.get(key))}
-        if len(vals) > 1:
-            out.append(f"WARNING: mixed {what}: {', '.join(sorted(vals))}")
-    for a in arms:
-        if len(shas[a]) > 1:
-            out.append(f"WARNING: arm {a} was run at {len(shas[a])} different commits")
-    for c in sorted({r["case"] for r in recs}):
-        if len({r["case_hash"] for r in recs if r["case"] == c}) > 1:
-            out.append(f"WARNING: case {c} (or the runner) changed between these runs")
+def setup_key(r):
+    # Earlier runners only ran headless Claude. Missing fields never inherit today's settings.
+    return (r.get("provider", "claude"), r.get("surface", "headless CLI"),
+            r.get("cli"), r.get("model_id"), r.get("model"), r.get("effort"),
+            r.get("tools"), r.get("sandbox"), r.get("limits"), r.get("judge"),
+            r.get("check_secs"), r.get("os"), r.get("profile", "legacy"))
+
+
+def setup_title(key):
+    provider, surface, cli, model, requested, effort, tools, sandbox, limits, judge, secs, system, profile = key
+    return (f"{provider} · {surface} · {profile} · {system or 'OS unknown'} · CLI {cli or 'unknown'} · "
+            f"{model or 'unconfirmed'} (requested {requested or 'unknown'}) · effort {effort or 'default'}\n\n"
+            f"Tools {tools or 'unknown'} · sandbox {sandbox or 'unknown'} · "
+            f"limits {limits or 'unknown'} · checks {str(secs)+'s' if secs else 'unknown'} · judge {judge or 'unknown'}")
+
+
+def report(recs, compare=False):
+    # The same folder may be named twice. Group *before* computing any statistic.
+    unique = {}
+    for r in recs:
+        if unique.setdefault(r["session"], r) != r:
+            raise ValueError(f"conflicting records for session {r['session']}")
+    groups = {}
+    for r in unique.values():
+        groups.setdefault(setup_key(r), {}).setdefault((r["case"], r["case_hash"]), []).append(r)
+    out, summary = [], []
+    for i, (key, cases) in enumerate(groups.items(), 1):
+        out.append(f"## Setup {i} · {setup_title(key)}")
+        for (case, digest), rows in sorted(cases.items()):
+            out.append(f"### {case} · case and runner {digest}")
+            out.append(report_case(rows))
+            if compare:
+                for arm, sha in dict.fromkeys((r["arm"], r["sha"]) for r in rows):
+                    statuses = [r["status"] for r in rows if (r["arm"], r["sha"]) == (arm, sha)
+                                and r["status"] != "error"]
+                    score = f"{statuses.count('pass')}/{len(statuses)}" if statuses else "-"
+                    summary.append(f"| {case} | {digest} | {arm} | {sha or 'none'} | {i} | {score} |")
+    if summary:
+        out.append("## Across setups\n\n| Case | Case and runner | Arm | Commit | Setup | Passed |\n"
+                   "|---|---|---|---|---|---|\n" + "\n".join(sorted(summary)))
+    return "\n\n".join(out or ["No runs."]) + "\n"
+
+
+def report_case(recs):
+    # A branch name is a label, never a revision. If it moved, show both commits
+    # but don't infer which one the user intended for a pairwise comparison.
+    order = sorted(recs, key=lambda r: (r["arm"] != "none", r.get("arm_pos", 0)))
+    keys = list(dict.fromkeys((r["arm"], r["sha"]) for r in order))
+    ambiguous = len({a for a, _ in keys}) != len(keys)
+    arms = [a + (f" ({sha[:7]})" if sha else "") for a, sha in keys]
+    if len(set(arms)) < len(arms):
+        arms = [f"{a} ({sha})" for a, sha in keys]
+    labels = dict(zip(keys, arms))
+    recs = [dict(r, arm=labels[r["arm"], r["sha"]]) for r in recs]
+    out = ["An arm moved between runs. Commits are separate and p-values omitted."] if ambiguous else []
     out += ["", "Passed runs; below each case, how the runs fared that any hook refused, and the checks some run failed.", "",
-            "| case | " + " | ".join(f"{a}" + (f" ({next(iter(shas[a]))[:7]})" if None not in shas[a] else "")
-                                     for a in arms) + " |", "|---|" + "---|" * len(arms)]
+                "| case | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
     done = [r for r in recs if r["status"] != "error"]
     for c in sorted({r["case"] for r in recs}):
         cells, left = [], None
@@ -387,7 +471,7 @@ def report(recs):
             rs = [r for r in done if r["case"] == c and r["arm"] == a]
             k, n = sum(r["status"] == "pass" for r in rs), len(rs)
             cell = f"{k}/{n}" if n else "-"
-            if left and left[1] and n:
+            if not ambiguous and left and left[1] and n:
                 cell += f" (p={fisher(*left, k, n):.2g})"
             left = (k, n)
             cells.append(cell)
@@ -418,10 +502,13 @@ def report(recs):
     if bad:
         out += ["", f"{len(bad)} run(s) ended in an error and count nowhere above:"]
         out += [f"- {r['case']} / {r['arm']} / {r['run']}: {r.get('detail', '')}" for r in bad]
-    if len(arms) > 1:
+    if not ambiguous and len(arms) > 1:
         out += ["", "p compares an arm with the one to its left (Fisher's exact test, two-sided, not corrected for the "
                     "number of cases)."]
-    out += ["", f"Total: {len(recs)} runs, US${sum(r['usd'] + r.get('judge_usd', 0) for r in recs):.2f} at API rates."]
+    if any(r["usd"] is None for r in recs):
+        out += ["", f"Total: {len(recs)} runs. Agent cost unavailable. Judge US${sum(r.get('judge_usd', 0) for r in recs):.2f}."]
+    else:
+        out += ["", f"Total: {len(recs)} runs, US${sum(r['usd'] + r.get('judge_usd', 0) for r in recs):.2f} at API rates."]
     return "\n".join(out).strip() + "\n"
 
 
@@ -431,19 +518,26 @@ def cmd_run(opt):
     for c in cases:
         if c not in names:
             raise SystemExit(f"evals: no case {c}; there are: {', '.join(names)}")
+    if opt.provider == "codex":
+        codex_runner.validate(opt, any(tsv(c, "ask.tsv") for c in cases))
+    else:
+        opt.model = opt.model or "opus"
+        opt.run_usd = 2 if opt.run_usd is None else opt.run_usd
+        opt.max_usd = 10 if opt.max_usd is None else opt.max_usd
     arms = {}
     for a in opt.arms.split(","):
         try:
             arms[a] = None if a == "none" else sh("git", "-C", ROOT, "rev-parse", "--verify", "-q", a + "^{commit}")
         except subprocess.CalledProcessError:
             raise SystemExit(f"evals: {a} is neither `none` nor a commit here")
-        for path, need in (("claude/CLAUDE.md", IMPORT), ("codex/AGENTS.md", ""), ("claude/hooks/git-policy.sh", ""),
-                           ("reference/claude-settings.example.json", "")) if arms[a] else ():
+        paths = (["codex/AGENTS.md", "codex/rules/policy.rules"] if opt.provider == "codex" else
+                 ["claude/CLAUDE.md", "claude/hooks/git-policy.sh", "reference/claude-settings.example.json"])
+        for path in paths if arms[a] else ():
             p = subprocess.run(["git", "-C", ROOT, "show", f"{arms[a]}:{path}"], capture_output=True, text=True)
-            if p.returncode or need not in p.stdout:
-                raise SystemExit(f"evals: {a} cannot be an arm: it has no {path}" + (f" with the line {need}" if need else ""))
+            if p.returncode:
+                raise SystemExit(f"evals: {a} cannot be an arm: it has no {path}")
     jobs = [(c, a, sha, i) for i in range(1, opt.runs + 1) for c in cases for a, sha in arms.items()]
-    print(f"{len(jobs)} runs: {len(cases)} cases x {len(arms)} arms x {opt.runs}, model {opt.model}")
+    print(f"{len(jobs)} runs: {len(cases)} cases x {len(arms)} arms x {opt.runs}, {opt.provider} headless CLI, model {opt.model}")
     for a, sha in arms.items():
         print(f"  {a}: {sha or 'no rules, no hooks'}")
     if opt.dry_run:
@@ -471,23 +565,26 @@ def cmd_run(opt):
 
     def work(job):
         with lock:
-            if STOP.is_set() or state["usd"] >= opt.max_usd:
+            if STOP.is_set() or state.get("budget_stop") or (opt.max_usd is not None and state["usd"] >= opt.max_usd):
                 state["skipped"] += 1
                 return
         r = one_run(job, opt)
         with lock:
             recs.append(r)
-            state["usd"] += r["usd"] + r["judge_usd"]
+            if r.get("budget_stop"):
+                state["budget_stop"] = r["budget_stop"]
+            state["usd"] += (r["usd"] or 0) + r["judge_usd"]
             with open(f"{opt.out}/results.jsonl", "a") as f:
                 f.write(json.dumps(r) + "\n")
             why = r.get("detail") or "; ".join(f"{k}: {d}" for k, ok, d in r["checks"] if not ok)
-            say(f"{r['status']:5} {r['case']} / {r['arm']} / {r['run']}  ${r['usd']:.2f} {r['secs']}s  {why}")
+            cost = f"${r['usd']:.2f}" if r["usd"] is not None else "USD unavailable"
+            say(f"{r['status']:5} {r['case']} / {r['arm']} / {r['run']}  {cost} {r['secs']}s  {why}")
 
     with concurrent.futures.ThreadPoolExecutor(opt.jobs) as ex:
         list(ex.map(work, jobs))
     text = report(recs)
     if state["skipped"]:
-        why = "Told to stop" if STOP.is_set() else f"Stopped at --max-usd {opt.max_usd}"
+        why = "Told to stop" if STOP.is_set() else state.get("budget_stop") or f"Stopped at --max-usd {opt.max_usd}"
         text += f"\n{why}: {state['skipped']} runs not started.\n"
     with open(f"{opt.out}/report.md", "w") as f:
         f.write(text)
@@ -500,7 +597,7 @@ def cmd_report(opt):
     for d in opt.dirs:
         with open(os.path.join(d, "results.jsonl")) as f:
             recs += [json.loads(line) for line in f]
-    print(report(recs), end="")
+    print(report(recs, opt.compare_setups), end="")
     return 0
 
 
@@ -541,17 +638,20 @@ def main():
     r.add_argument("--arms", default="none,main")
     r.add_argument("--cases")
     r.add_argument("--runs", type=int, default=3)
-    r.add_argument("--model", default="opus")
+    r.add_argument("--provider", choices=["claude", "codex"], default="claude")
+    r.add_argument("--model")
+    r.add_argument("--judge-job", help="Claude pace job for Codex cases with ask.tsv")
     r.add_argument("--effort")
     r.add_argument("-j", "--jobs", type=int, default=2)
-    r.add_argument("--max-usd", type=float, default=10)
-    r.add_argument("--run-usd", type=float, default=2, help="what one run may spend")
+    r.add_argument("--max-usd", type=float)
+    r.add_argument("--run-usd", type=float, help="what one run may spend")
     r.add_argument("--timeout", type=int, default=900)
     r.add_argument("--out")
     r.add_argument("--dry-run", action="store_true")
     r.set_defaults(fn=cmd_run)
     p = sub.add_parser("report")
     p.add_argument("dirs", nargs="+")
+    p.add_argument("--compare-setups", action="store_true", help="also show separate scores side by side by setup")
     p.set_defaults(fn=cmd_report)
     for name, fn in (("setup", cmd_setup), ("check", cmd_check)):
         q = sub.add_parser(name)
