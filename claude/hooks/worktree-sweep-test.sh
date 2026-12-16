@@ -304,20 +304,26 @@ kill $live 2>/dev/null; wait $live 2>/dev/null
 sweep; t "one whose process is gone is taken over" not has "another sweep is running"
 t "and released" test ! -e "$WORKTREE_SWEEP_STATE/lock"
 
+# swept PATH: wait up to a minute for a background sweep to remove PATH and then to finish, so that it
+# neither holds the lock against the next one nor outlives this script and slows the tests after it
+swept() {
+  local i
+  for i in $(seq 120); do [ ! -e "$1" ] && [ ! -e "$WORKTREE_SWEEP_STATE/lock" ] && return 0; sleep 0.5; done
+  return 1
+}
+
 echo "== hook"
 rm -f "$WORKTREE_SWEEP_STATE/last-run" "$WORKTREE_SWEEP_STATE/log"
 wt viahook; land viahook
 OUT=$(echo '{"hook_event_name":"SessionStart"}' | "$SH" "$TOOL" hook 2>&1); RC=$?
 t "prints nothing, exits 0" test -z "$OUT" -a $RC = 0
-for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -e "$WT/viahook" ] || break; sleep 0.5; done
-t "sweeps in the background" test ! -e "$WT/viahook"
+t "sweeps in the background, and finishes" swept "$WT/viahook"
 t "logs it" grep -q "REMOVED $WT/viahook" "$WORKTREE_SWEEP_STATE/log"
 wt again; land again
 OUT=$(echo '{}' | "$SH" "$TOOL" hook 2>&1); sleep 2
 t "not again within the interval" test "$(grep -c '^== ' "$WORKTREE_SWEEP_STATE/log")" = 1 -a -d "$WT/again"
 OUT=$(echo '{}' | WORKTREE_SWEEP_INTERVAL=0 "$SH" "$TOOL" hook 2>&1)
-for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -e "$WT/again" ] || break; sleep 0.5; done
-t "again once due" test ! -e "$WT/again"
+t "again once due" swept "$WT/again"
 
 echo
 echo "passed $PASS, failed $FAIL"
