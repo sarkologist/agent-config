@@ -22,6 +22,8 @@ def validate(opt, judged):
         return
     if judged and not opt.judge_job:
         raise SystemExit("These cases use a Claude judge. Supply --judge-job with its Claude pace reservation.")
+    if shutil.which("pace") and not os.environ.get("PACE_JOB"):
+        raise SystemExit("Reserve a Codex job with pace and set PACE_JOB before running.")
     opt.version = subprocess.check_output([opt.codex, "--version"], text=True).strip()
 
 
@@ -75,6 +77,32 @@ enabled = false
     return env
 
 
+class BudgetStop(RuntimeError):
+    """Stop scheduling new samples without interrupting in-flight runs."""
+
+
+def check_budget(provider, session, job):
+    if not job or not shutil.which("pace"):
+        return
+    data = {"hook_event_name": "PreToolUse", "session_id": session,
+            "tool_name": "Bash", "tool_input": {"command": "evals.py run"}}
+    try:
+        reply = subprocess.run(["pace", "--provider", provider, "hook"], input=json.dumps(data),
+                               text=True, capture_output=True, check=True, timeout=15,
+                               env=dict(os.environ, PACE_JOB=job))
+        output = json.loads(reply.stdout or "{}").get("hookSpecificOutput", {})
+        if output.get("permissionDecision") == "deny":
+            raise BudgetStop(output.get("permissionDecisionReason", "pace refused the next run"))
+        # The hook silently allows an unknown job. Verify the binding as well.
+        status = subprocess.check_output(["pace", "--provider", provider, "status", "--json",
+                                          "--session", session], text=True, timeout=15,
+                                         env=dict(os.environ, PACE_JOB=job))
+        if (json.loads(status).get("session_job") or {}).get("name") != job:
+            raise BudgetStop(f"No active {provider} reservation for {job}")
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        raise BudgetStop(f"Could not check {provider} reservation: {error}") from error
+
+
 def usage(directory, rec):
     # The CLI stream gives token counts but no dollar charge. Read the effective
     # model from this run's turn context and let pace price its own native input.
@@ -91,7 +119,7 @@ def usage(directory, rec):
                     if info.get("effort"):
                         rec["effort"] = info["effort"]
         if os.environ.get("PACE_JOB") and shutil.which("pace"):
-            data = {"hook_event_name": "Stop", "session_id": rec.get("thread", rec["session"]),
+            data = {"hook_event_name": "Stop", "session_id": rec["session"],
                     "transcript_path": str(path)}
             subprocess.run(["pace", "--provider", "codex", "hook"], input=json.dumps(data),
                            text=True, capture_output=True, check=True, timeout=15)
@@ -101,6 +129,7 @@ def execute(opt, rec, run, prompt, root, repo, watch):
     with tempfile.TemporaryDirectory(prefix="eval-cli-") as tmp:
         directory = Path(tmp).resolve()
         env = configure(directory, run, root, rec["sha"])
+        check_budget("codex", rec["session"], os.environ.get("PACE_JOB"))
         message = directory / "answer"
         cmd = [shutil.which(opt.codex) or opt.codex, "exec", "--json", "--strict-config", "--model", opt.model,
                "--output-last-message", str(message)]

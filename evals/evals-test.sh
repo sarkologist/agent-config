@@ -275,7 +275,21 @@ echo '{"type":"result","is_error":false,"num_turns":3,"total_cost_usd":0.5,"resu
 EOF
 chmod +x "$T/claude"
 mkdir "$T/bin"
-printf '#!/bin/sh\necho "$*" >> "%s/pace-calls"\n' "$T" > "$T/bin/pace"; chmod +x "$T/bin/pace"
+cat > "$T/bin/pace" <<'EOF'
+#!/bin/sh
+T=$(dirname "$0")/..
+echo "$*" >> "$T/pace-calls"
+echo "$PACE_JOB $*" >> "$T/pace-jobs"
+case $3 in
+  hook)
+    event=$(jq -r '.hook_event_name')
+    if [ "$event" = PreToolUse ] && [ -f "$T/pause-$2" ]; then
+      echo '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"budget used"}}'
+    fi ;;
+  status) echo '{"session_job":{"name":"'"$PACE_JOB"'"}}' ;;
+esac
+EOF
+chmod +x "$T/bin/pace"
 b() { PATH=$T/bin:$PATH PACE_JOB=j env CLAUDE_EFFORT=max CLAUDE_CODE_SESSION_ID=outer CLAUDE_BIN="$T/claude" python3 "$HERE/evals.py" "$@"; }
 files() { ls "$OUT" | grep -c "^$1\."; }
 R=$T/out/results.jsonl
@@ -378,6 +392,17 @@ check "Codex gets the same task" cmp -s "$OUT/codex-prompt" "$HERE/cases/stand-i
 check "Codex records actual and requested models" grep -q 'actual (requested asked).*effort low' "$T/cx/report.md"
 check "Codex usage has no fabricated USD price" jq -es 'all(.usd == null and .usage.input_tokens == 42)' "$T/cx/results.jsonl"
 check "Codex usage goes to its own provider" grep -q '^--provider codex hook' "$T/pace-calls"
+for sid in $(jq -r '.session' "$T/cx/results.jsonl"); do
+  amounts=$(grep -F "judge --provider claude spend --session $sid --usd" "$T/pace-jobs" | awk '{print $NF}' | xargs)
+  check "a judge session reports from zero to its own job" test "$amounts" = "0 0.01"
+done
+for provider in codex claude; do
+  touch "$T/pause-$provider"
+  codex_case --arms none -j 1 --runs 3 --out "$T/paused-$provider" > "$T/cx-log" 2>&1
+  check "stop after $provider pace denial" grep -q "budget used: 2 runs not started" "$T/paused-$provider/report.md"
+  check "a denied call scores nothing" jq -se 'length == 1 and .[0].status == "error"' "$T/paused-$provider/results.jsonl"
+  rm "$T/pause-$provider"
+done
 check "Codex rejects unsupported dollar caps" bash -c '! "$@"' _ python3 "$HERE/evals.py" run --provider codex --model m --max-usd 3 --dry-run
 touch "$T/codex-fail"
 codex_case --arms none --out "$T/cx-fail" > "$T/cx-log" 2>&1

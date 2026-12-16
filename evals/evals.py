@@ -353,6 +353,9 @@ def one_run(job, opt):
         else:
             with open(f"{run}/report.md", "w") as f:
                 f.write(result.get("result") or "")
+            if opt.provider == "codex" and rec["judge"] != "none":
+                codex_runner.check_budget("claude", rec["session"], opt.judge_job)
+                tell_pace(rec["session"], 0, opt.judge_job)
             checks, rec["judge_usd"] = run_check(case, run, f"{run}/report.md", opt.claude)
             if STOP.is_set():   # it may have killed the checks
                 rec["detail"] = "stopped"
@@ -361,6 +364,8 @@ def one_run(job, opt):
                 rec["status"] = "pass" if all(ok for _, ok, _ in rec["checks"]) else "fail"
         log = count_log(run)
         rec["refusals"], rec["feedback"] = log.get("denial", 0), log.get("rule", 0) + log.get("harness", 0)
+    except codex_runner.BudgetStop as e:
+        rec["budget_stop"] = rec["detail"] = str(e)
     except Exception as e:
         rec["detail"] = f"{type(e).__name__}: {e}"[:500]
     kill_in(run)
@@ -542,12 +547,14 @@ def cmd_run(opt):
 
     def work(job):
         with lock:
-            if STOP.is_set() or (opt.max_usd is not None and state["usd"] >= opt.max_usd):
+            if STOP.is_set() or state.get("budget_stop") or (opt.max_usd is not None and state["usd"] >= opt.max_usd):
                 state["skipped"] += 1
                 return
         r = one_run(job, opt)
         with lock:
             recs.append(r)
+            if r.get("budget_stop"):
+                state["budget_stop"] = r["budget_stop"]
             state["usd"] += (r["usd"] or 0) + r["judge_usd"]
             with open(f"{opt.out}/results.jsonl", "a") as f:
                 f.write(json.dumps(r) + "\n")
@@ -559,7 +566,7 @@ def cmd_run(opt):
         list(ex.map(work, jobs))
     text = report(recs)
     if state["skipped"]:
-        why = "Told to stop" if STOP.is_set() else f"Stopped at --max-usd {opt.max_usd}"
+        why = "Told to stop" if STOP.is_set() else state.get("budget_stop") or f"Stopped at --max-usd {opt.max_usd}"
         text += f"\n{why}: {state['skipped']} runs not started.\n"
     with open(f"{opt.out}/report.md", "w") as f:
         f.write(text)
