@@ -32,8 +32,10 @@ class GuardTests(unittest.TestCase):
             return err.getvalue()
 
     def test_launch(self):
-        probe = "subprocess." + f"Popen(['{desktop}', '-headless', '-no-remote', '-profile', d])"
-        for cmd in ("firefox --headless", f"{desktop} -profile /tmp/x",
+        probe = f"subprocess.Popen(['{desktop}', '-headless', '-no-remote', '-profile', d])"
+        for cmd in ("MOZ_HEADLESS=1 firefox", "python3 -c 'from selenium import webdriver; webdriver." + "Firefox()'",
+                    f"node -e 'firefox.launch({{executablePath: \"{desktop}\"}})'",
+                    "firefox --headless", f"{desktop} -profile /tmp/x",
                     "python3 - <<'PY'\n" + probe + "\nPY", "open -a Firefox --args -marionette"):
             self.event("PreToolUse", cmd, rc=2)
         folder = self.cwd / "test folder"
@@ -43,6 +45,8 @@ class GuardTests(unittest.TestCase):
         self.event("PreToolUse", "./'test folder'/check.py", rc=2)
 
     def test_allowed(self):
+        self.event("PreToolUse", f"python3 '{Path(__file__).resolve()}'")
+        self.event("PreToolUse", "subprocess.run(['pgrep','firefox'])\nsubprocess.run(['chrome','--headless'])")
         for cmd in ("grep firefox -- -headless", "open -a Firefox", "python3 -c 'from playwright.sync_api import sync_playwright'",
                     "/tmp/ms-playwright/firefox-123/firefox/firefox -headless -profile /tmp/p",
                     "ps -ef | grep firefox", "firefox --version"):

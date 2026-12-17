@@ -9,20 +9,28 @@ import subprocess
 import sys
 
 FLAGS = re.compile(r"(?<![\w-])--?(?:headless|marionette|no-remote|profile|remote-debugging-port)\b")
-DESKTOP = re.compile(r"""(?:/(?:System/)?Applications/Firefox\.app/Contents/MacOS/firefox\b|(?<![\w/.-])(?i:firefox)(?=[\s'"]|$)|/usr/(?:local/)?bin/firefox\b)""")
+DESKTOP = r"(?:/(?:System/)?Applications/Firefox\.app/Contents/MacOS/|/usr/(?:local/)?bin/)?firefox"
+SHELL = re.compile(
+    r"""(?:^|[;&|])\s*(?P<prefix>(?:(?:exec|env|nohup|sudo|\w+=\S+)\s+)*)"""
+    rf"""(?:(?P<quote>['"]?){DESKTOP}(?P=quote)(?=\s|$)|open\s+[^;\n|]*?\bFirefox\b)(?P<args>[^;\n|]*)""",
+    re.M)
+PROCESS = re.compile(
+    r"\b(?:Popen|run|call|check_call|check_output|spawn(?:Sync)?|execFile(?:Sync)?|system|exec)\s*"
+    rf"""\(\s*\[?\s*['"]{DESKTOP}(?=['"\s])([^)]*)""")
 RUNNER = re.compile(r"(?:python[\d.]*|node|bash|zsh|sh|ruby|perl)$")
 
 
 def launches(source):
-    if not DESKTOP.search(source):
+    if "firefox" not in source.lower():
         return False
-    if re.search(r"executable_?[Pp]ath\s*[:=]\s*['\"]/(?:Applications/Firefox\.app/|usr/bin/firefox)", source):
+    if re.search(r"\bwebdriver\.Firefox\s*\(", source):
         return True
-    return bool(FLAGS.search(source) and re.search(
-        r"(?:^|[;&|\n])\s*(?:(?:exec|env|nohup|sudo|\w+=\S+)\s+)*['\"]?"
-        r"(?:firefox\b|/\S*/firefox\b|open\s+.*Firefox\b)|"
-        r"\b(?:Popen|run|call|check_call|check_output|spawn(?:Sync)?|execFile(?:Sync)?|system|exec)\s*\(",
-        source, re.M))
+    if re.search(rf"""executable_?[Pp]ath['"]?\s*[:=]\s*['"]{DESKTOP}['"]""", source):
+        return True
+    for match in SHELL.finditer(source.replace("\\\n", " ")):
+        if "MOZ_HEADLESS=" in match["prefix"] or FLAGS.search(match["args"]):
+            return True
+    return any(FLAGS.search(match[1]) for match in PROCESS.finditer(source))
 
 
 def unsafe(command, cwd):
@@ -81,7 +89,7 @@ def main(data):
     event = data["hook_event_name"]
     if event == "PreToolUse" and unsafe(data["tool_input"]["command"], Path(data["cwd"])):
         deny("Automated tests can divert web links into desktop Firefox. "
-                      "Use Playwright's bundled Firefox without executablePath.")
+             "Use Playwright's bundled Firefox without executablePath.")
     if data.get("stop_hook_active"):
         return
     # Ignore pre-existing orphans. A Stop check covers interrupted shell calls.
