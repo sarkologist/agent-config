@@ -124,7 +124,7 @@ Run these from the main checkout after merging. The CLI and desktop app use the 
    to `~/.codex/hooks.json`, keeping existing entries such as pace in position. It stops on a
    duplicate or changed definition. Never copy the example over the live file.
 3. In interactive `codex`, open `/hooks`. Review and trust the new entries below. On a machine
-   with both Git policy entries already trusted, only four are new.
+   with both Git policy entries already trusted, seven are new.
 4. Start a fresh chat and run `./link.sh`. It checks this repository's registrations and asks
    the installed Codex app server (`hooks/list`) which are enabled and trusted. It reports a
    missing or inactive hook even if a previous copy or trust record still exists. Other installers
@@ -135,6 +135,7 @@ Run these from the main checkout after merging. The CLI and desktop app use the 
 | PreToolUse, Bash and Edit or Write (two existing groups) | `git-policy.sh` checks shell commands and patches. |
 | PreToolUse, Codex GitHub connector | `git-policy.sh` checks model calls for merges, auto-merge and private terms in issue, PR, review, label and comment text. It blocks forced ref updates everywhere. In listed repositories it directs file, branch and Git object writes through local git for the push checks. Direct app clicks and other connectors are outside this hook. |
 | PreToolUse, Bash or apply_patch | `checkout-lease.sh` checks git add, git commit and each checkout a patch touches, including moves. Simultaneous first edits claim the checkout one at a time. Arbitrary shell writes are invisible until staging. |
+| PreToolUse and PostToolUse for Bash, plus Stop | python3 ~/.claude/hooks/firefox-guard.py blocks common desktop Firefox test launches and flags newly orphaned temporary-profile browsers. It never signals processes. Concurrent sessions can see the same orphan. Register all three groups in Claude settings from reference/claude-settings.example.json as well. |
 | SessionEnd | `checkout-lease.sh` releases the checkout. A turn ending leaves the lease in place. The 20-minute expiry still applies. |
 | Stop | `test-slot.sh hook` refreshes a free slot and warns the thread that owns a stale test. It can run the project's build script in the slot. |
 
