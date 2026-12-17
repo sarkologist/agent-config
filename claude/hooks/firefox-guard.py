@@ -20,21 +20,30 @@ PROCESS = re.compile(
 RUNNER = re.compile(r"(?:python[\d.]*|node|bash|zsh|sh|ruby|perl)$")
 
 
-def launches(source):
+def launches(source, *, shell=False):
     if "firefox" not in source.lower():
         return False
-    if re.search(r"\bwebdriver\.Firefox\s*\(", source):
+    for match in SHELL.finditer(source.replace("\\\n", " ")):
+        if ("MOZ_HEADLESS=" in match["prefix"] or FLAGS.search(match["args"])
+                or re.search(r"(?:^|[;\n&])\s*(?:export\s+)?MOZ_HEADLESS=\S+", source[:match.start()])):
+            return True
+    # Interpret program text only in scripts and interpreter input. A search
+    # for a Selenium call or a desktop executable path is harmless.
+    if shell and not re.search(
+            r"(?:^|[;&|\n])\s*(?:\S+/)?(?:python[\d.]*|node|ruby|perl|bash|sh|zsh)\s+"
+            r"(?:-[ce]\b|--eval\b|(?:-\s+)?<<)", source):
+        return False
+    if (re.search(r"\bwebdriver\.Firefox\s*\(", source)
+            or (re.search(r"from\s+selenium\.webdriver\s+import\s+Firefox\b", source)
+                and re.search(r"\bFirefox\s*\(", source))):
         return True
     if re.search(rf"""executable_?[Pp]ath['"]?\s*[:=]\s*['"]{DESKTOP}['"]""", source):
         return True
-    for match in SHELL.finditer(source.replace("\\\n", " ")):
-        if "MOZ_HEADLESS=" in match["prefix"] or FLAGS.search(match["args"]):
-            return True
     return any(FLAGS.search(match[1]) for match in PROCESS.finditer(source))
 
 
 def unsafe(command, cwd):
-    if launches(command):
+    if launches(command, shell=True):
         return True
     # Look one level into a directly invoked script, including "cd dir && python check.py".
     for part in re.split(r"&&|\|\||[;\n|]", command):
