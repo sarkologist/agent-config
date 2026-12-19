@@ -32,6 +32,8 @@ jobs:
         run: bash claude/hooks/checkout-lease-test.sh
       - name: test-slot tests
         run: bash claude/hooks/test-slot-test.sh
+      - name: Firefox guard tests
+        run: python3 claude/hooks/firefox-guard-test.py
       - name: chrome-window tests
         run: bash claude/hooks/chrome-window-test.sh
       - name: agent-feedback interview tests

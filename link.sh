@@ -30,6 +30,7 @@ claude/hooks/git-policy.repos claude/hooks/git-policy.immutable claude/hooks/git
 claude/hooks/checkout-lease.sh claude/hooks/checkout-lease-test.sh claude/hooks/agent-feedback.sh
 claude/hooks/test-slot.sh claude/hooks/test-slot-test.sh claude/skills/test-slot
 claude/skills/eval-building
+claude/hooks/firefox-guard.py claude/hooks/firefox-guard-test.py
 claude/hooks/chrome-window.sh claude/hooks/chrome-window-test.sh
 codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards codex/skills/eval-building
 opencode/AGENTS.md opencode/plugins/agent-config.js opencode/skills/anki-cloze-cards opencode/skills/eval-building"

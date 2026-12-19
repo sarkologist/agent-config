@@ -26,7 +26,7 @@ class RegistrationTests(unittest.TestCase):
         self.path.write_bytes(original)
         doc = json.loads(original)
         additions = api["missing"](doc)
-        self.assertEqual(len(additions), 4)
+        self.assertEqual(len(additions), 7)
         api["install"](self.path, original, doc, additions)
         after = json.loads(self.path.read_bytes())
         self.assertEqual(after["description"], "mine")
@@ -53,11 +53,11 @@ class RegistrationTests(unittest.TestCase):
         def matching(tool):
             return [cmd.split("/")[-1] for (event, pattern, cmd), _ in self.keys
                     if event == "PreToolUse" and re.search(pattern, tool)]
-        self.assertEqual(matching("Bash"), ["git-policy.sh", "checkout-lease.sh"])
+        self.assertEqual(matching("Bash"), ["git-policy.sh", "checkout-lease.sh", "firefox-guard.py"])
         self.assertEqual(matching("apply_patch"), ["checkout-lease.sh"])  # Codex also matches Edit|Write
         self.assertEqual(matching("mcp__codex_apps__github_enable_auto_merge"), ["git-policy.sh"])
         self.assertFalse(matching("mcp__other__read"))
-        self.assertEqual({event for (event, _, _), _ in self.keys}, {"PreToolUse", "SessionEnd", "Stop"})
+        self.assertEqual({event for (event, _, _), _ in self.keys}, {"PreToolUse", "SessionEnd", "Stop", "PostToolUse"})
 
     def test_trust(self):
         hooks = [dict(eventName=e[0].lower()+e[1:], matcher=m, command=c, source="user",
