@@ -1,6 +1,7 @@
 # Where each shared block must appear verbatim: <dir><TAB><git ref, or - for the working tree><TAB><blocks>
 # ~ allowed. Each block sits between <!-- shared:NAME --> and <!-- /shared:NAME --> in <dir>/AGENTS.md.
 # With - you can also name CLAUDE.md directly. Copy to shared/targets (not tracked).
+~/code/agent-config/opencode	-	agent-basics git-basics
 ~/code/agent-config/codex	-	agent-basics git-basics
 ~/code/agent-config/claude/CLAUDE.md	-	agent-basics git-basics
 ~/code/agent-config	origin/main	git-basics pr-workflow

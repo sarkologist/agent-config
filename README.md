@@ -1,6 +1,6 @@
 # agent-config
 
-How I run coding agents (Claude Code and Codex) across my repositories: the guardrails they work
+How I run coding agents (Claude Code, Codex and OpenCode) across my repositories: the guardrails they work
 under, the rules they share, and the checks that keep the setup honest.
 
 - **`git-policy.sh`** is a pre-action hook. In every repository it blocks git commands that lose
@@ -56,10 +56,11 @@ under, the rules they share, and the checks that keep the setup honest.
 
 | Scope | Source | How it reaches a session |
 |---|---|---|
-| Both providers | `shared/agent-basics.md`, `shared/git-basics.md` | Identical blocks in both instruction files, checked by `shared-check.sh` in CI |
-| Both providers | `common/hooks/` | The old paths under `claude/hooks/` are links, so installed commands and their trust keys stay the same |
+| All three clients | `shared/agent-basics.md`, `shared/git-basics.md` | Identical blocks in all three instruction files, checked by `shared-check.sh` in CI |
+| All three clients | `common/hooks/` | The old paths under `claude/hooks/` are links, so installed commands and their trust keys stay the same |
 | Claude Code | `claude/CLAUDE.md`, Claude settings | Claude-specific instructions, desktop section and hook registration |
 | Codex | `codex/AGENTS.md`, `codex/rules/`, `codex/hooks.example.json` | Codex-specific instructions, desktop section, command rules and hook registration |
+| OpenCode | `opencode/AGENTS.md`, `opencode/plugins/agent-config.js` | Global instructions and server plugin, shared skills via directory links |
 | Repositories with a pull request workflow | `shared/pr-workflow.md` | Copied into those repositories, independently of provider |
 
 Each client reads its own complete instructions. A desktop section describes tools available
@@ -67,8 +68,8 @@ in that app. A [headless eval](evals/README.md) can see the words but cannot exe
 
 ## Installed files
 
-Global configuration for Claude Code and Codex, under version control. `claude/X` belongs at
-`~/.claude/X` and `codex/X` at `~/.codex/X`. Where the reader follows symlinks, the live path is a
+Global configuration for Claude Code, Codex and OpenCode, under version control. `claude/X` belongs at
+`~/.claude/X` and `codex/X` at `~/.codex/X`. OpenCode uses `~/.config/opencode/`. Where the reader follows symlinks, the live path is a
 link into this repo. Where it does not, the live file stays a real file and this repo holds a copy
 that `./link.sh` checks against it.
 
@@ -112,6 +113,27 @@ Local Codex reports carry the thread ID and reach the digest without an intervie
 In Codex, run `bash ~/.claude/hooks/test-slot.sh status` to see the current build and owner.
 The interactive mod is specific to Claude Code. A cloud session cannot write the log at all and reports in its final
 message instead.
+
+## Local OpenCode setup
+
+Tested with OpenCode 2.6.4. Run `./link.sh --apply` from the main checkout after merging,
+then restart OpenCode. The installer links the instructions, plugin, Anki and eval-building
+skills under `~/.config/opencode/`. It leaves credentials, model selection and native permissions
+alone. Connect DeepSeek in OpenCode and choose the model in Build. The Mac app bundles its CLI
+at `/Applications/OpenCode.app/Contents/Resources/opencode-cli`.
+
+The plugin checks `shell`, `edit`, `write` and `patch` through git-policy and checkout-lease
+before execution, including when OpenCode auto-approves. It needs the same Bash scripts,
+machine-specific lists, Git and jq as the other clients. Custom tools, MCP calls and OpenCode's
+own worktree operations are outside these checks. Leases expire after 20 minutes of inactivity.
+The test slot refreshes before model steps, so an update after the last step waits until the
+next prompt. Feedback reaches the local log. The weekly transcript scan and evals runner
+only support Claude Code and Codex.
+
+To check the installation, ask Build in a disposable repository to run only `git add .`.
+Expect a `git-policy rule 3` refusal from the tool. A model declining the request on its own
+leaves the plugin untested. CI runs `node opencode-test.mjs` against the shared scripts with
+a stand-in tool registry.
 
 ## Local Codex setup
 

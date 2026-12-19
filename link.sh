@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # link.sh [--apply]: claude/X belongs at ~/.claude/X and codex/X at ~/.codex/X.
+# OpenCode links live under ~/.config/opencode/ (2.6.4, default config path).
 #
 # LINKS are symlinked from there. Every other tracked file under claude/ and codex/ is a COPY:
 # the reader ignores symlinks, so the live file stays a real file and must equal the repo copy.
@@ -30,18 +31,21 @@ claude/hooks/checkout-lease.sh claude/hooks/checkout-lease-test.sh claude/hooks/
 claude/hooks/test-slot.sh claude/hooks/test-slot-test.sh claude/skills/test-slot
 claude/skills/eval-building
 claude/hooks/chrome-window.sh claude/hooks/chrome-window-test.sh
-codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards codex/skills/eval-building"
+codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards codex/skills/eval-building
+opencode/AGENTS.md opencode/plugins/agent-config.js opencode/skills/anki-cloze-cards opencode/skills/eval-building"
 
 OPTIONAL="claude/hooks/git-policy.private"   # linked when present; none means no list
 apply=0; [ "${1:-}" = --apply ] && apply=1
 bad=0
 
-live() { case $1 in claude/*) echo "$HOME/.claude/${1#claude/}" ;; codex/*) echo "$HOME/.codex/${1#codex/}" ;; esac; }
+live() { case $1 in claude/*) echo "$HOME/.claude/${1#claude/}" ;; codex/*) echo "$HOME/.codex/${1#codex/}" ;; opencode/*) echo "$HOME/.config/opencode/${1#opencode/}" ;; esac; }
 
 for u in $LINKS; do
   src=$R/$u dst=$(live "$u")
-  # Both clients discover skills through directory links. Keep one SKILL.md.
-  [ "$u" != codex/skills/eval-building ] || src=$R/claude/skills/eval-building
+  case "$u" in
+    codex/skills/eval-building|opencode/skills/eval-building) src=$R/claude/skills/eval-building ;;
+    opencode/skills/anki-cloze-cards) src=$R/codex/skills/anki-cloze-cards ;;
+  esac
   if [ ! -e "$src" ]; then
     case " $OPTIONAL " in
       *" $u "*) [ -e "$dst" ] || [ -L "$dst" ] || continue
