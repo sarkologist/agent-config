@@ -29,6 +29,7 @@ LINKS="claude/CLAUDE.md claude/hooks/git-policy.sh claude/hooks/git-policy-test.
 claude/hooks/git-policy.repos claude/hooks/git-policy.immutable claude/hooks/git-policy.private
 claude/hooks/checkout-lease.sh claude/hooks/checkout-lease-test.sh claude/hooks/agent-feedback.sh
 claude/hooks/test-slot.sh claude/hooks/test-slot-test.sh claude/skills/test-slot
+claude/hooks/worktree-sweep.sh claude/hooks/worktree-sweep-test.sh
 claude/skills/eval-building
 claude/hooks/chrome-window.sh claude/hooks/chrome-window-test.sh
 codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards codex/skills/eval-building

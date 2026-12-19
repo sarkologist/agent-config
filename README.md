@@ -31,6 +31,12 @@ under, the rules they share, and the checks that keep the setup honest.
   branch. 112 tests. A mod (`claude/skills/test-slot`) shows above the prompt what is in the slot and which
   session put it there, with a button to free it; while no one is testing, what the default branch last
   got, with a button to dismiss that until the branch moves on. 21 tests.
+- **`worktree-sweep.sh`** removes agents' worktrees under `~/worktrees` once their pull request has merged,
+  with their local and remote branches, following the cleanup steps agents are given. Agents are not woken
+  when a pull request merges, so the cleanup they promised was left undone (13 of 18 worktrees on
+  2026-12-09). It keeps any worktree with uncommitted work, one a session changed recently, or one whose
+  branch moved after the merge, and copies ignored files such as `.env` aside first. Log in
+  `~/.claude/state/worktree-sweep/`. 78 tests.
 - **`chrome-window.sh`** opens Chrome in the background before a Claude in Chrome call when Chrome
   has no window open, or is not running, since the extension then reports "not connected". It never
   blocks the call, and usually gives the front back if Chrome takes it (about a second in front).
@@ -79,6 +85,7 @@ that `./link.sh` checks against it.
 | `claude/hooks/git-policy-test.sh` | file link | run by hand |
 | `claude/hooks/checkout-lease.sh` (+ `-test.sh`) | file link | Claude Code and Codex PreToolUse and SessionEnd hook: refuses a second session's edits in a checkout another session changed in the last 20 minutes |
 | `claude/hooks/test-slot.sh` (+ `-test.sh`) | file link | agents (rule in `shared/agent-basics.md`), and the Claude Code and Codex Stop hook (`test-slot.sh hook`): updates a free slot to the default branch, tells a session when the test it put there is out of date |
+| `claude/hooks/worktree-sweep.sh` (+ `-test.sh`) | file link | Claude Code SessionStart hook (`worktree-sweep.sh hook`), at most once in 20 hours, in the background; and the weekly run |
 | `claude/skills/test-slot/` | directory link | Claude Code, as a plugin: any folder in `~/.claude/skills` with a `.claude-plugin/plugin.json` loads in every session. Runs `test-slot.sh` |
 | `claude/hooks/chrome-window.sh` (+ `-test.sh`) | file link | Claude Code PreToolUse hook for `mcp__claude-in-chrome__*`: opens Chrome in the background when it has no window |
 | `claude/skills/eval-building/` | directory link | Claude Code and Codex, as a skill each loads when building or changing evals, benchmarks or graders: the practices learned building a benchmark of real bug-fix PRs |
@@ -190,6 +197,7 @@ python3 codex-hooks-test.py               # offline installer and trust checks
 bash ~/.claude/hooks/git-policy-test.sh   # the hook's own tests
 bash ~/.claude/hooks/checkout-lease-test.sh
 bash ~/.claude/hooks/test-slot-test.sh
+bash ~/.claude/hooks/worktree-sweep-test.sh
 bash ~/.claude/hooks/chrome-window-test.sh
 claude plugin test claude/skills/test-slot
 bash feedback/interview-test.sh           # interview.sh and agent-feedback.sh
@@ -197,7 +205,7 @@ bash shared-check-test.sh                 # shared-check.sh's CI warnings
 bash evals/evals-test.sh                  # the evals' runner and checks; runs no model
 ```
 
-CI (`.github/workflows/checks.yml`) runs the eight test scripts on macOS and Ubuntu, and the shared-block
+CI (`.github/workflows/checks.yml`) runs the nine test scripts on macOS and Ubuntu, and the shared-block
 check against this repository's own copies, on every pull request and push to `main`. It doesn't run the
 mod's tests, which need Claude Code.
 
