@@ -48,6 +48,10 @@ try {
   await assert.rejects(run("patch", patch("other"), "ses_two"), /checkout-lease/)
   await assert.rejects(run("shell", { command: "git add file", workdir: "." }, "ses_two"), /checkout-lease/)
   assert.equal(calls, 2)
+  const other = join(home, "other")
+  execFileSync("git", ["init", "-q", other])
+  await run("edit", { path: join(other, "file") }, "ses_two")
+  await assert.rejects(run("shell", { command: "git add file", workdir: "~/other" }), /checkout-lease/)
   const helper = await run("shell", { command: "bash ~/.claude/hooks/test-slot.sh put" })
   assert.match(helper.command, /TEST_SLOT_SESSION=ses_one/)
   const messages = []

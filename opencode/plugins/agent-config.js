@@ -2,7 +2,7 @@
 // even when the user has already granted OpenCode permission to use the tool.
 import { spawn, spawnSync } from "node:child_process"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 
 function hook(name, data, args = []) {
   return new Promise((accept, reject) => {
@@ -25,9 +25,10 @@ function hook(name, data, args = []) {
 
 const names = { shell: "Bash", edit: "Edit", write: "Write", patch: "apply_patch" }
 
-function argumentsFor(tool, input, cwd) {
+function argumentsFor(tool, input) {
   if (tool === "shell") {
-    return { command: input.command, workdir: resolve(cwd, input.workdir || ".") }
+    // Both hooks expand ~ and resolve relative paths against the session cwd.
+    return { command: input.command, workdir: input.workdir }
   }
   if (tool === "patch") return { command: input.patchText }
   return { file_path: input.path }
@@ -49,7 +50,7 @@ export default {
             if (!session_id || !/^[A-Za-z0-9_.-]+$/.test(session_id)) {
               throw new Error("Unexpected OpenCode session ID")
             }
-            const tool_input = argumentsFor(id, input, cwd)
+            const tool_input = argumentsFor(id, input)
             const data = { cwd, session_id, hook_event_name: "PreToolUse", tool_name, tool_input }
             for (const name of ["git-policy", "checkout-lease"]) {
               const { hookSpecificOutput: result } = await hook(name, data)
