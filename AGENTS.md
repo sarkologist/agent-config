@@ -37,6 +37,7 @@ Rules for working on this repository. What it holds and how it is wired up is in
 - To iterate before pushing, run the checks on your checkout's own files, by absolute path: the session may still be in the main checkout, and the live hooks under `~/.claude/hooks/` are links into it, not into your worktree.
 
   ```bash
+  node <your checkout>/opencode-test.mjs
   python3 <your checkout>/codex-hooks-test.py
   bash <your checkout>/claude/hooks/git-policy-test.sh
   bash <your checkout>/claude/hooks/checkout-lease-test.sh
@@ -51,7 +52,7 @@ Rules for working on this repository. What it holds and how it is wired up is in
   `./link.sh` checks the live links, which point into the main checkout: after a merge that adds, moves or renames a linked file, run it there and `./link.sh --apply` to create missing links (in a worktree it reports the links as `OTHERLINK` and the machine-specific files as `LOCAL`).
 
 - Try a change that is meant to change what agents do on the evals (`evals/README.md`): pick or write a case for what happened, see runs of it fail on `main` for that reason, then run `main` and your branch on it and on the other cases the change could affect, and give the table in the PR. Read the transcripts too, since ten runs show only large differences. If neither shows that your branch does better, leave the change out, or say in the PR why it is still worth making. Read the setup in each report. Scope conclusions to the provider, surface and config tested. Where headless runs cannot show a change, say so. Check: evals-test.sh checks separation in reports. Only the reader can judge a broader claim. Whether a hook refuses the right commands is for its own tests. Evals spend plan budget, so book them with `pace`; CI runs only the tests of their runner (`evals/evals-test.sh`).
-- To change a shared rule, edit `shared/<block>.md` and every copy of that block in this repository (this file carries `git-basics` and `pr-workflow`. Both `claude/CLAUDE.md` and `codex/AGENTS.md` carry `agent-basics` and `git-basics`) in the same PR, adding any new copy to the targets lines in `.github/workflows/checks.yml`, and run `./shared-check.sh` with a targets file naming your checkout. Do not paste it into the other repositories that `shared/targets` lists: the weekly run does that (`feedback/weekly.md`), so that a rule still being changed is copied once.
+- To change a shared rule, edit `shared/<block>.md` and every copy of that block in this repository (this file carries `git-basics` and `pr-workflow`. `claude/CLAUDE.md`, `codex/AGENTS.md` and `opencode/AGENTS.md` carry `agent-basics` and `git-basics`) in the same PR, adding any new copy to the targets lines in `.github/workflows/checks.yml`, and run `./shared-check.sh` with a targets file naming your checkout. Do not paste it into the other repositories that `shared/targets` lists: the weekly run does that (`feedback/weekly.md`), so that a rule still being changed is copied once.
 
 ## Vocabulary
 

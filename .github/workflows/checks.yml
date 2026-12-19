@@ -22,6 +22,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: OpenCode plugin tests
+        run: node opencode-test.mjs
       - name: Codex hook registration tests
         run: python3 codex-hooks-test.py
       - name: git-policy tests
@@ -63,7 +65,7 @@ jobs:
         run: |
           targets=$RUNNER_TEMP/targets
           printf '%s\t-\tgit-basics pr-workflow\n' "$GITHUB_WORKSPACE" > "$targets"
-          printf '%s\t-\tagent-basics git-basics\n' "$GITHUB_WORKSPACE/codex" "$GITHUB_WORKSPACE/claude/CLAUDE.md" >> "$targets"
+          printf '%s\t-\tagent-basics git-basics\n' "$GITHUB_WORKSPACE/opencode" "$GITHUB_WORKSPACE/codex" "$GITHUB_WORKSPACE/claude/CLAUDE.md" >> "$targets"
           ./shared-check.sh "$targets"
       - name: shared-check fails on an empty targets file
         run: |
