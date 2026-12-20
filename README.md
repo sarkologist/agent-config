@@ -82,6 +82,7 @@ that `./link.sh` checks against it.
 | `claude/skills/test-slot/` | directory link | Claude Code, as a plugin: any folder in `~/.claude/skills` with a `.claude-plugin/plugin.json` loads in every session. Runs `test-slot.sh` |
 | `claude/hooks/chrome-window.sh` (+ `-test.sh`) | file link | Claude Code PreToolUse hook for `mcp__claude-in-chrome__*`: opens Chrome in the background when it has no window |
 | `claude/skills/eval-building/` | directory link | Claude Code and Codex, as a skill each loads when building or changing evals, benchmarks or graders: the practices learned building a benchmark of real bug-fix PRs |
+| `claude/skills/reader-context/` | directory link | Claude Code and Codex. Use `reader-context` for standalone explanations and repeated questions about what a task means or why it matters. |
 | `claude/hooks/agent-feedback.sh` | file link | agents (rule in `shared/agent-basics.md`), both hooks and `feedback/interview.sh`: appends to `~/.claude/state/agent-feedback.jsonl` |
 | `claude/CLAUDE.md` | file link | Claude Code |
 | `codex/AGENTS.md` | file link | Codex |

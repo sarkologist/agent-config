@@ -29,9 +29,9 @@ LINKS="claude/CLAUDE.md claude/hooks/git-policy.sh claude/hooks/git-policy-test.
 claude/hooks/git-policy.repos claude/hooks/git-policy.immutable claude/hooks/git-policy.private
 claude/hooks/checkout-lease.sh claude/hooks/checkout-lease-test.sh claude/hooks/agent-feedback.sh
 claude/hooks/test-slot.sh claude/hooks/test-slot-test.sh claude/skills/test-slot
-claude/skills/eval-building
+claude/skills/eval-building claude/skills/reader-context
 claude/hooks/chrome-window.sh claude/hooks/chrome-window-test.sh
-codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards codex/skills/eval-building
+codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards codex/skills/eval-building codex/skills/reader-context
 opencode/AGENTS.md opencode/plugins/agent-config.js opencode/skills/anki-cloze-cards opencode/skills/eval-building"
 
 OPTIONAL="claude/hooks/git-policy.private"   # linked when present; none means no list
@@ -44,6 +44,7 @@ for u in $LINKS; do
   src=$R/$u dst=$(live "$u")
   case "$u" in
     codex/skills/eval-building|opencode/skills/eval-building) src=$R/claude/skills/eval-building ;;
+    codex/skills/reader-context) src=$R/claude/skills/reader-context ;;
     opencode/skills/anki-cloze-cards) src=$R/codex/skills/anki-cloze-cards ;;
   esac
   if [ ! -e "$src" ]; then
