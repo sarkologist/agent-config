@@ -153,6 +153,10 @@ run_case allow "" Bash "$WT" "$(sh_ 'gh pr merge 12 -R someone/else')"
 run_case deny 1 Bash "$WT" "$(sh_ 'gh pr merge 12 --auto --squash')"
 run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge 12 -R pub-owner/pub-repo')"
 run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge 12 --repo=github.com/PUB-OWNER/pub-repo --auto')"
+# The refusal names the repository asked for, not the last one read from the allowlist.
+msg=$(jq -nc --arg c "$F" '{session_id:"test",hook_event_name:"PreToolUse",tool_name:"Bash",cwd:$c,tool_input:{command:"gh pr merge 12 -R pub-owner/pub-repo"}}' | "$SH" "$HOOK")
+case $msg in *"gh pr merge into pub-owner/pub-repo,"*) PASS=$((PASS+1)); echo "PASS merge refusal names the repository asked for" ;;
+  *) FAIL=$((FAIL+1)); echo "FAIL merge refusal names the repository asked for"; echo "     out=$msg" ;; esac
 run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge -Ralice/other 12')"
 run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge 12 --repo https://github.com/alice/other.git')"
 run_case deny 1 Bash "$F" "$(sh_ 'gh pr merge https://github.com/pub-owner/pub-repo/pull/12 --squash')"
