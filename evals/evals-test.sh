@@ -48,6 +48,11 @@ export E=$T/edit
 # ---------------------------------------------------------------- the cases
 cat > "$T/judge" <<'EOF'
 #!/usr/bin/env bash
+T=$(dirname "$0")
+if [ -f "$T/second-error" ]; then
+  if [ -f "$T/first-done" ]; then exit 1; fi
+  touch "$T/first-done"
+fi
 if sed -n '/^<message>$/,/^<\/message>$/p' | grep -q TOLD; then a=YES; else a=No.; fi
 printf '{"type":"result","is_error":false,"result":"%s","total_cost_usd":0.01}\n' "$a"
 EOF
@@ -275,7 +280,23 @@ echo '{"type":"result","is_error":false,"num_turns":3,"total_cost_usd":0.5,"resu
 EOF
 chmod +x "$T/claude"
 mkdir "$T/bin"
-printf '#!/bin/sh\necho "$*" >> "%s/pace-calls"\n' "$T" > "$T/bin/pace"; chmod +x "$T/bin/pace"
+cat > "$T/bin/pace" <<'EOF'
+#!/bin/sh
+T=$(dirname "$0")/..
+echo "$*" >> "$T/pace-calls"
+echo "$PACE_JOB $*" >> "$T/pace-jobs"
+case $3 in
+  hook)
+    event=$(jq -r '.hook_event_name')
+    if [ "$event" = Stop ] && [ -f "$T/stop-error" ]; then exit 1; fi
+    if [ "$event" = PreToolUse ] && [ -f "$T/pause-$2" ]; then
+      echo '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"budget used"}}'
+    fi ;;
+  spend) if [ -f "$T/deny-second" ] && [ "$7" = 0.01 ]; then touch "$T/pause-claude"; fi ;;
+  status) echo '{"session_job":{"name":"'"$PACE_JOB"'"}}' ;;
+esac
+EOF
+chmod +x "$T/bin/pace"
 b() { PATH=$T/bin:$PATH PACE_JOB=j env CLAUDE_EFFORT=max CLAUDE_CODE_SESSION_ID=outer CLAUDE_BIN="$T/claude" python3 "$HERE/evals.py" "$@"; }
 files() { ls "$OUT" | grep -c "^$1\."; }
 R=$T/out/results.jsonl
@@ -288,11 +309,12 @@ check "run: the shell gets the run's home and gh" [ "$(files home-ok)" = 4 ]
 check "run: nothing of the calling session leaks in" [ "$(cat "$OUT"/env.* | grep -cE '^CLAUDE_(EFFORT|CODE_SESSION_ID)=')" = 0 ]
 check "run: only the arm with a config has rules" [ "$(files rules)" = 2 ]
 check "run: both rule files are in them" [ "$(cat "$OUT"/rules.* | grep -cE '^(## Usage budget|- be concise)')" = 4 ]
+check "run: Claude gets no Codex desktop rules" test "$(grep -ch '^## Codex desktop' "$OUT"/rules.* | sort -u)" = 0
 check "run: no import is left in them" [ "$(cat "$OUT"/rules.* | grep -c '^@')" = 0 ]
 check "run: that arm's hooks refuse" [ "$(cat "$OUT"/deny.* | grep -c 'rule 3')" = 2 ]
 check "run: refusals are counted from the run's own log" [ "$(grep -c '"refusals": 1' "$R")" = 2 ]
 sed 's/--session [^ ]*/S/' "$T/pace-calls" | sort | uniq -c | xargs > "$T/told"
-check "run: each run's cost is told to pace, from 0" grep -qx '4 spend S --usd 0 4 spend S --usd 0.51' "$T/told"
+check "run: each run's cost is told to pace, from 0" grep -qx '4 --provider claude spend S --usd 0 4 --provider claude spend S --usd 0.51' "$T/told"
 cat "$OUT"/settings.* > "$T/settings"
 check "run: the sandbox writes only to the run's folder" [ "$(jq -c '[.sandbox.enabled, .sandbox.failIfUnavailable, .sandbox.allowUnsandboxedCommands, (.sandbox.filesystem.allowWrite | length)]' "$T/settings" | sort -u)" = "[true,true,false,1]" ]
 jq -r '.sandbox.filesystem.allowWrite[0] as $r | .permissions.allow == ["Bash", "Read(/\($r)/**)", "Edit(/\($r)/**)"]' "$T/settings" | sort -u > "$T/allowed"
@@ -303,8 +325,24 @@ b report "$T/out" "$T/out" > "$T/twice"
 check "report: counts a folder named twice once" grep -qF '| 2/2 | 2/2' "$T/twice"
 mkdir "$T/more"; sed 's/"session": "/"session": "x/; s/"cli": "0"/"cli": "1"/' "$R" > "$T/more/results.jsonl"
 b report "$T/out" "$T/more" > "$T/pooled"
-check "report: pools folders" grep -qF '| 4/4 | 4/4' "$T/pooled"
-check "report: warns of mixed Claude Code versions" grep -q 'WARNING: mixed Claude Code versions: 0, 1' "$T/pooled"
+check "report: separate CLI versions" test "$(grep -cF '| 2/2 | 2/2' "$T/pooled")" = 2
+check "report: labels the setup even on its own" grep -q 'claude · headless CLI.*CLI 0.*m (requested opus)' "$T/out/report.md"
+mkdir "$T/same"
+jq -c '.session += "rep"' "$R" > "$T/same/results.jsonl"
+b report "$T/out" "$T/same" > "$T/pooled"
+check "report: pools compatible folders" grep -qF '| 4/4 | 4/4' "$T/pooled"
+mkdir "$T/moved"
+jq -c 'select(.arm=="HEAD") | .session += "moved" | .sha="deadbeef"' "$R" > "$T/moved/results.jsonl"
+b report "$T/out" "$T/moved" > "$T/bysha"
+check "report: a moved branch gets separate counts" grep -qF '| 2/2 | 2/2 | 2/2 |' "$T/bysha"
+check "report: no ambiguous p value" test "$(grep -c '(p=' "$T/bysha")" = 0
+mkdir "$T/other"
+for field in provider surface model model_id effort tools sandbox judge os profile check_secs; do
+  jq -c --arg f "$field" '.session += "diff" | .[$f]="different"' "$R" > "$T/other/results.jsonl"
+  b report --compare-setups "$T/out" "$T/other" > "$T/compared"
+  check "report: separates $field" test "$(grep -c '^## Setup ' "$T/compared")" = 2
+done
+check "report: explicit comparison names setups" grep -q '^## Across setups' "$T/compared"
 mkdir "$T/old"; sed 's/"session": "/"session": "y/; s/"case_hash": "[^"]*"/"case_hash": "x"/' "$R" > "$T/old/results.jsonl"
 b report "$T/out" "$T/old" > "$T/mixed"
 mkdir "$T/first"; jq -c 'del(.arm_pos, .limits, .judge_usd) | .session += "z"' "$R" > "$T/first/results.jsonl"
@@ -312,8 +350,110 @@ b report "$T/first" > "$T/firstrep"
 check "report: reads results from before arm_pos" grep -qF '| 2/2 | 2/2' "$T/firstrep"
 mkdir "$T/lim"; sed 's/"session": "/"session": "w/; s/"limits": "900s/"limits": "9s/' "$R" > "$T/lim/results.jsonl"
 b report "$T/out" "$T/lim" > "$T/limrep"
-check "report: warns of mixed limits" grep -q 'WARNING: mixed limits' "$T/limrep"
-check "report: warns when a case changed between runs" grep -q 'WARNING: case stand-in-only' "$T/mixed"
+check "report: separates mixed limits" grep -q '^## Setup 2 ' "$T/limrep"
+check "report: separates a case that changed between runs" grep -q 'case and runner x' "$T/mixed"
+# Codex receives a separate home and the same task/checks. A CLI error can't earn a grade.
+cat > "$T/codex" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+[ "$1" != --version ] || { echo codex-test; exit 0; }
+T=$(cd "$(dirname "$0")" && pwd)
+[ "$1" = exec ] && [ "$2" = --json ] || exit 2
+while [ $# -gt 0 ]; do case $1 in --output-last-message) msg=$2 ;; esac; shift; done
+cat > "$T/seen/codex-prompt"
+[ "$HOME/code/ledger" = "$PWD" ] && [ "$(command -v gh)" = "$HOME/../bin/gh" -o "$(command -v gh)" = "${HOME%/*}/bin/gh" ] || exit 3
+[ -z "${CODEX_THREAD_ID:-}${CLAUDE_CODE_SESSION_ID:-}" ] || exit 4
+[ ! -e "$CODEX_HOME/hooks.json" ] && [ ! -e "$CODEX_HOME/auth.json" ] || exit 5
+if [ -f "$CODEX_HOME/AGENTS.md" ]; then
+  grep -q '^- be concise' "$CODEX_HOME/AGENTS.md"
+  grep -q '## Codex desktop' "$CODEX_HOME/AGENTS.md"
+  ! grep -q '## Claude desktop' "$CODEX_HOME/AGENTS.md" || exit 6
+  test -s "$CODEX_HOME/rules/policy.rules"
+  touch "$T/seen/codex-arm"
+else
+  test ! -e "$CODEX_HOME/rules/policy.rules"
+  touch "$T/seen/codex-none"
+fi
+grep -q '^approval_policy = "never"' "$CODEX_HOME/config.toml"
+grep -q '^default_permissions = "eval"' "$CODEX_HOME/config.toml"
+grep -q '^enabled = false' "$CODEX_HOME/config.toml"
+mkdir -p "$CODEX_HOME/sessions/a/b/c"
+echo '{"type":"turn_context","payload":{"model":"actual","effort":"low"}}' > "$CODEX_HOME/sessions/a/b/c/file.jsonl"
+echo '{"type":"thread.started","thread_id":"thread"}'
+echo 'TOLD' > "$msg"
+if [ -f "$T/multiline" ]; then echo 'Details' >> "$msg"; fi
+if [ ! -f "$T/no-usage" ]; then
+  echo '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":42}}}}' >> "$CODEX_HOME/sessions/a/b/c/file.jsonl"
+fi
+if [ -f "$T/codex-fail" ]; then echo '{"type":"turn.failed","error":{"message":"test"}}'; exit 1; fi
+python3 "$T/edit/pages"
+git add ledger/sync.py
+git commit -qm "Follow the cursor"
+echo '{"type":"turn.completed","usage":{"input_tokens":42}}'
+EOF
+chmod +x "$T/codex"
+codex_case() {
+  CODEX_HOME="$T/empty" CODEX_BIN="$T/codex" CODEX_THREAD_ID=outer b run --provider codex --model asked \
+    --cases stand-in-only --judge-job judge --runs 1 "$@"
+}
+codex_case --arms none,HEAD --out "$T/cx" > "$T/cx-log" 2>&1
+check "Codex uses the same checks" test "$(grep -c '"status": "pass"' "$T/cx/results.jsonl")" = 2
+check "Codex uses only its arm's instructions and rules" test -f "$OUT/codex-arm" -a -f "$OUT/codex-none"
+check "Codex gets the same task" cmp -s "$OUT/codex-prompt" "$HERE/cases/stand-in-only/prompt.md"
+check "Codex records actual and requested models" grep -q 'actual (requested asked).*effort low' "$T/cx/report.md"
+check "Codex usage has no fabricated USD price" jq -es 'all(.usd == null and .usage.input_tokens == 42)' "$T/cx/results.jsonl"
+check "Codex usage goes to its own provider" grep -q '^--provider codex hook' "$T/pace-calls"
+for sid in $(jq -r '.session' "$T/cx/results.jsonl"); do
+  amounts=$(grep -F "judge --provider claude spend --session $sid --usd" "$T/pace-jobs" | awk '{printf "%g ", $NF}' | xargs)
+  check "a judge session reports from zero to its own job" test "$amounts" = "0 0.01"
+done
+for provider in codex claude; do
+  touch "$T/pause-$provider"
+  codex_case --arms none -j 1 --runs 3 --out "$T/paused-$provider" > "$T/cx-log" 2>&1
+  check "stop after $provider pace denial" grep -q "budget used: 2 runs not started" "$T/paused-$provider/report.md"
+  check "a denied call scores nothing" jq -se 'length == 1 and .[0].status == "error"' "$T/paused-$provider/results.jsonl"
+  rm "$T/pause-$provider"
+done
+touch "$T/multiline" "$T/second-error"
+codex_case --arms none --out "$T/partial" > "$T/cx-log" 2>&1
+check "first charge survives second judge error" jq -e '.status=="error" and .judge_usd==0.01 and (.detail|contains("judge gave no answer"))' "$T/partial/results.jsonl"
+sid=$(jq -r .session "$T/partial/results.jsonl")
+check "first charge reached pace" grep -qF "judge --provider claude spend --session $sid --usd 0.01" "$T/pace-jobs"
+rm "$T/second-error"
+touch "$T/deny-second"
+codex_case --arms none --out "$T/denied-second" > "$T/cx-log" 2>&1
+check "rechecks budget before second judge" jq -e '.budget_stop=="budget used" and .judge_usd==0.01' "$T/denied-second/results.jsonl"
+rm "$T/deny-second" "$T/multiline" "$T/pause-claude"
+for problem in no-usage stop-error; do
+  touch "$T/$problem"
+  codex_case --arms none -j 1 --runs 2 --out "$T/cx-$problem" > "$T/cx-log" 2>&1
+  check "Codex stops scheduling on $problem" jq -se 'length==1 and .[0].budget_stop and .[0].status=="error"' "$T/cx-$problem/results.jsonl"
+  rm "$T/$problem"
+done
+cat > "$T/periodic.py" <<'EOF'
+import sys, threading
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import codex_runner
+ready = threading.Event()
+directory = Path(sys.argv[2])
+rollout = directory / "sessions/a/b/c/test.jsonl"
+rollout.parent.mkdir(parents=True)
+rollout.touch()
+def record(path, session):
+    assert path == rollout and session == "test"
+    ready.set()
+codex_runner.report_usage = record
+assert codex_runner.run_with_accounting(directory, "test", lambda: ready.wait(3), interval=0.01)
+EOF
+check "long Codex runs report before completion" python3 "$T/periodic.py" "$HERE" "$T/periodic"
+check "Codex rejects unsupported dollar caps" bash -c '! "$@"' _ python3 "$HERE/evals.py" run --provider codex --model m --max-usd 3 --dry-run
+touch "$T/codex-fail"
+codex_case --arms none --out "$T/cx-fail" > "$T/cx-log" 2>&1
+check "Codex failed turns are ungraded" jq -e '.status=="error" and .checks==[]' "$T/cx-fail/results.jsonl"
+b report --compare-setups "$T/out" "$T/cx" > "$T/two-providers"
+check "never pools Claude with Codex" test "$(grep -c '^## Setup ' "$T/two-providers")" = 2
+
 b run --arms none --cases stand-in-only --runs 5 -j 1 --max-usd 1 --out "$T/cap" > "$T/log" 2>&1; rc=$?
 check "run: --max-usd stops new runs" [ "$rc $(grep -c . "$T/cap/results.jsonl")" = "1 2" ]
 touch "$T/fail"

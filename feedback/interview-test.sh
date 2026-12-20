@@ -11,7 +11,7 @@ T=$(mktemp -d "${TD%/}/interview-test.XXXXXX") || exit 2
 
 export AGENT_FEEDBACK_LOG=$T/feedback.jsonl AGENT_FEEDBACK_STATE=$T/state CLAUDE_PROJECTS=$T/projects
 export CLAUDE_BIN=$T/fake-claude PACE_BIN=$T/fake-pace
-unset INTERVIEW_MODEL CLAUDE_CODE_SESSION_ID AGENT_FEEDBACK_SESSION AGENT_FEEDBACK_CWD AGENT_FEEDBACK_COMMAND
+unset CODEX_THREAD_ID INTERVIEW_MODEL CLAUDE_CODE_SESSION_ID AGENT_FEEDBACK_SESSION AGENT_FEEDBACK_CWD AGENT_FEEDBACK_COMMAND
 
 # fake claude: records its arguments, cwd and PACE_JOB; answers, or fails if $T/claude-fails exists
 cat > "$T/fake-claude" <<EOF
@@ -51,6 +51,10 @@ transcript() {  # transcript ID old|fresh
 }
 
 echo "== agent-feedback.sh"
+CODEX_THREAD_ID=thread AGENT_FEEDBACK_LOG=$T/codex fb harness x y >/dev/null
+check "feedback uses the Codex thread" [ "$(jq -r .session "$T/codex")" = thread ]
+CODEX_THREAD_ID=thread AGENT_FEEDBACK_SESSION=override AGENT_FEEDBACK_LOG=$T/override fb rule x y >/dev/null
+check "explicit session still wins" [ "$(jq -r .session "$T/override")" = override ]
 out=$(AGENT_FEEDBACK_SESSION=s1 fb rule "AGENTS.md: stage explicit paths" "had to list 40 files" "allow a pathspec file")
 check "logs and says so" [ "$out" = logged ]
 check "entry has kind, subject, note, suggestion, session, cwd" \
@@ -353,6 +357,15 @@ err='"message":{"content":[{"type":"tool_result","is_error":true,"content":"e"}]
   echo '{"type":"user","timestamp":"'"$(ts 0)"'","message":{"content":"next ask"}}'
   echo '{"type":"user","timestamp":"'"$(ts 0)"'","message":{"content":[{"type":"tool_result","is_error":true,"content":"The user doesn'"'"'t want to proceed with this tool use. The tool use was rejected."}]}}'
   for i in 1 2 3 4 5 6; do echo '{"type":"user","timestamp":"'"$(ts 0)"'",'"$err"; done
+  # questions to the user: last week one wrap_up ask; this week a blocking one, an AskUserQuestion, and
+  # three that are not asks (an empty ask, a recap alone, a subagent's AskUserQuestion)
+  wu() { echo '{"type":"assistant","timestamp":"'"$(ts $1)"'"'"$3"',"message":{"content":[{"type":"tool_use","name":"mcp__ccd_turn__wrap_up","input":'"$2"'}]}}'; }
+  wu 7 '{"recap":"r","ask":"Merge it?"}'
+  wu 0 '{"recap":"r","ask":"Which one?","blocked":true}'
+  echo '{"type":"assistant","timestamp":"'"$(ts 0)"'","message":{"content":[{"type":"text","text":"q"},{"type":"tool_use","name":"AskUserQuestion","input":{"questions":[]}}]}}'
+  wu 0 '{"recap":"r","ask":"  "}'
+  wu 0 '{"recap":"r"}'
+  echo '{"type":"assistant","isSidechain":true,"timestamp":"'"$(ts 0)"'","message":{"content":[{"type":"tool_use","name":"AskUserQuestion","input":{}}]}}'
 } > "$O/projects/-p/o1.jsonl"
 echo '{"type":"user","timestamp":"'"$(ts 7)"'","message":{"content":"only last week"}}' > "$O/projects/-p/o2.jsonl"
 hours_ago 2 "$O/projects/-p/o1.jsonl" "$O/projects/-p/o2.jsonl"
@@ -368,15 +381,15 @@ hours_ago 2 "$O/projects/-p/o1.jsonl" "$O/projects/-p/o2.jsonl"
 } > "$O/log.jsonl"
 ov scan --days 15 >/dev/null
 check "a scan keeps per-week counts by session" \
-  [ "$(sort "$O/state/outcomes" | tr '\t' ' ')" = "$(printf '%s o1 2 1 0 0\n%s o1 1 0 1 1\n%s o2 1 0 0 0' "$W1" "$W0" "$W1" | sort)" ]
+  [ "$(sort "$O/state/outcomes" | tr '\t' ' ')" = "$(printf '%s o1 2 1 0 0 1 0\n%s o1 1 0 1 1 2 2\n%s o2 1 0 0 0 0 0' "$W1" "$W0" "$W1" | sort)" ]
 out=$(ov outcomes --weeks 4)
 check "the table has a row per week, oldest first, the current one marked" \
   sh -c "echo \"\$1\" | grep -c '^| [0-9]' | grep -qx 4 && echo \"\$1\" | grep '^| [0-9]' | tail -n 1 | grep -q '(so far)'" _ "$out"
-check "a week's row: sessions, refusals, interrupts, rejections, friction per 10, a correction in its session's week, runs, reports" \
-  has <(echo "$out") "| $W1 | 2 | 2 | 1 | 0 | 15 | 1 | 0 | 0 | 1 |"
+check "a week's row: sessions, refusals, interrupts, rejections, friction per 10, a correction in its session's week, runs, reports, asks and blocking asks per 10" \
+  has <(echo "$out") "| $W1 | 2 | 2 | 1 | 0 | 15 | 1 | 0 | 0 | 1 | 5 | 0 |"
 check "the current week: scan signals not counted twice; refusals outside the week's sessions are apart, out of friction" \
-  has <(echo "$out") "| $W0 (so far) | 1 | 1 | 0 | 1 | 20 | 0 | 1 | 2 | 0 |"
-check "a week before counts were complete shows ?" has <(echo "$out") "| $(monday 21) | ? | ? | ? | ? | - | 0 | ? | 0 | 0 |"
+  has <(echo "$out") "| $W0 (so far) | 1 | 1 | 0 | 1 | 20 | 0 | 1 | 2 | 0 | 20 | 20 |"
+check "a week before counts were complete shows ?" has <(echo "$out") "| $(monday 21) | ? | ? | ? | ? | - | 0 | ? | 0 | 0 | - | - |"
 check "a fresh state counts from the first Monday after the first scan's cutoff" [ "$(cat "$O/state/outcomes-since")" = "$(jq -n -r 'now - 15 * 86400 | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')" ]
 check "refusals by subject, per week" sh -c "echo \"\$1\" | grep -qF '| git-policy rule 5 (destructive) | 0 | 0 | 2 | 1 |' && echo \"\$1\" | grep -qF '| checkout-lease | 0 | 0 | 0 | 1 |'" _ "$out"
 sort "$O/state/outcomes" > "$O/before"; rm "$O/state/outcomes" "$O/state/outcomes-since"
@@ -390,6 +403,31 @@ rm "$O/state/outcomes" "$O/state/outcomes-since"; ls "$O"/state/scans/*.md | xar
 touch "$O/state/scans/$(jq -n -r 'now - 3 * 86400 | strftime("%Y-%m-%d-%H%M%S")').md"   # the first scan, named the older way
 ov scan >/dev/null
 check "counts are complete from the first Monday after the first scan's file less --days" [ "$(cat "$O/state/outcomes-since")" = "$(jq -n -r 'now - 11 * 86400 | floor | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')" ]
+# The 11-day cutoff above can leave last week incomplete late in the week.
+# These checks need both fixture weeks to have complete counts.
+echo "$W1" > "$O/state/outcomes-since"
+# rows kept before asks were counted (6 fields): the table shows no asks for their week, and the
+# next scan rebuilds them with asks, keeping the start date
+sort "$O/state/outcomes" > "$O/before"; cp "$O/state/outcomes-since" "$O/since-before"
+awk -F'\t' -v OFS='\t' '{ NF = 6; print }' "$O/before" > "$O/state/outcomes"
+out=$(ov outcomes --weeks 4)
+check "rows from before asks were counted show no asks" has <(echo "$out") "| $W1 | 2 | 2 | 1 | 0 | 15 | 1 | 0 | 0 | 1 | - | - |"
+# a session read twice in one week, the second time with nothing typed (woken by the app): its asks count
+printf '%s\to1\t0\t0\t0\t0\t3\t1\n' "$W1" >> "$O/before"
+cp "$O/before" "$O/state/outcomes"
+check "asks from a later scan of a session that typed nothing then still count" \
+  has <(ov outcomes --weeks 4) "| $W1 | 2 | 2 | 1 | 0 | 15 | 1 | 0 | 0 | 1 | 20 | 5 |"
+grep -v "^$W1	o1	0	" "$O/before" > "$O/before.x"; mv "$O/before.x" "$O/before"
+awk -F'\t' -v OFS='\t' '{ NF = 6; print }' "$O/before" > "$O/state/outcomes"
+ov scan >/dev/null
+check "a scan rebuilds rows from before asks were counted" \
+  sh -c "sort '$O/state/outcomes' | cmp -s '$O/before' - && cmp -s '$O/since-before' '$O/state/outcomes-since'"
+# an older start date and a row from before the last 28 days both outlive the recount
+OLD=$(monday 42); echo "$OLD" > "$O/state/outcomes-since"
+{ printf '%s\told\t1\t0\t0\t0\n' "$OLD"; awk -F'\t' -v OFS='\t' '{ NF = 6; print }' "$O/before"; } > "$O/state/outcomes"
+ov scan >/dev/null
+check "the recount keeps older rows and the start date" \
+  sh -c "[ \"\$(cat '$O/state/outcomes-since')\" = '$OLD' ] && grep -qx '$OLD	old	1	0	0	0' '$O/state/outcomes' && grep -v '^$OLD	' '$O/state/outcomes' | sort | cmp -s '$O/before' -"
 check "--weeks must be a number above 0" sh -c "! env $OV '$SH' '$IV' outcomes --weeks x 2>/dev/null && ! env $OV '$SH' '$IV' outcomes --weeks 0 2>/dev/null"
 rm -rf "$O/state"; mkdir -p "$O/state"
 check "outcomes with nothing kept and an empty log still prints a table" sh -c "env $OV AGENT_FEEDBACK_LOG='$O/none.jsonl' '$SH' '$IV' outcomes | grep -q '^| Week'"

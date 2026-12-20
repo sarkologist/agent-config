@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # link.sh [--apply]: claude/X belongs at ~/.claude/X and codex/X at ~/.codex/X.
+# OpenCode links live under ~/.config/opencode/ (2.6.4, default config path).
 #
 # LINKS are symlinked from there. Every other tracked file under claude/ and codex/ is a COPY:
 # the reader ignores symlinks, so the live file stays a real file and must equal the repo copy.
@@ -8,34 +9,52 @@
 # path never goes missing. Anything that differs is left alone: copy the live file into the
 # repo, review, commit.
 #
-# Machine-specific files (they name this machine's folders) are not tracked: git-policy.repos,
-# git-policy.immutable, shared/targets, codex/hooks.json, reference/claude-settings.json. Each has a
+# Machine-specific files (they name this machine's folders, or private words) are not tracked:
+# git-policy.repos, git-policy.immutable, git-policy.private, shared/targets, reference/claude-settings.json. Each has a
 # tracked *.example; copy it to the plain name and fill in your own paths.
 #
 # Which readers follow symlinks (tested 2026-12-02, Claude Code desktop, codex-cli 0.167):
 #   Claude Code: hook scripts and their config, CLAUDE.md                     -> file links work
 #   Claude Code: skills/<name> holding a plugin (tested 2026-12-08, 2.1.335)  -> link the directory
+#   Claude Code: skills/<name> holding a SKILL.md: a directory link loads it (tested 2026-12-14,
+#                2.1.312, claude -p, project-level .claude/skills; user-level untested) -> link the directory
 #   Codex: AGENTS.md                                                          -> file link works
 #   Codex: rules/*.rules, skills/<name>/SKILL.md   file link silently IGNORED -> link the directory
-#   Codex: hooks.json                     untested; a link keeps the path, so trust should hold -> copy
+#   Codex: hooks.json is shared with other installers. Check owned entries and trust with codex-hooks.py.
 #   Claude scheduled tasks: SKILL.md      file AND directory links read as empty -> copy, kept in
 #                                         the project the task serves, which checks it
 set -u
 R=$(cd "$(dirname "$0")" && pwd)
 LINKS="claude/CLAUDE.md claude/hooks/git-policy.sh claude/hooks/git-policy-test.sh
-claude/hooks/git-policy.repos claude/hooks/git-policy.immutable
+claude/hooks/git-policy.repos claude/hooks/git-policy.immutable claude/hooks/git-policy.private
 claude/hooks/checkout-lease.sh claude/hooks/checkout-lease-test.sh claude/hooks/agent-feedback.sh
 claude/hooks/test-slot.sh claude/hooks/test-slot-test.sh claude/skills/test-slot
-codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards"
-LOCAL_COPIES="codex/hooks.json"
+claude/skills/eval-building
+claude/hooks/chrome-window.sh claude/hooks/chrome-window-test.sh
+codex/AGENTS.md codex/rules codex/skills/anki-cloze-cards codex/skills/eval-building
+opencode/AGENTS.md opencode/plugins/agent-config.js opencode/skills/anki-cloze-cards opencode/skills/eval-building"
+
+OPTIONAL="claude/hooks/git-policy.private"   # linked when present; none means no list
 apply=0; [ "${1:-}" = --apply ] && apply=1
 bad=0
 
-live() { case $1 in claude/*) echo "$HOME/.claude/${1#claude/}" ;; codex/*) echo "$HOME/.codex/${1#codex/}" ;; esac; }
+live() { case $1 in claude/*) echo "$HOME/.claude/${1#claude/}" ;; codex/*) echo "$HOME/.codex/${1#codex/}" ;; opencode/*) echo "$HOME/.config/opencode/${1#opencode/}" ;; esac; }
 
 for u in $LINKS; do
   src=$R/$u dst=$(live "$u")
-  if [ ! -e "$src" ]; then echo "LOCAL     $u is missing: copy $u.example and fill it in"; bad=1; continue; fi
+  case "$u" in
+    codex/skills/eval-building|opencode/skills/eval-building) src=$R/claude/skills/eval-building ;;
+    opencode/skills/anki-cloze-cards) src=$R/codex/skills/anki-cloze-cards ;;
+  esac
+  if [ ! -e "$src" ]; then
+    case " $OPTIONAL " in
+      *" $u "*) [ -e "$dst" ] || [ -L "$dst" ] || continue
+        if [ -L "$dst" ]; then echo "OTHERLINK $dst (links elsewhere; this checkout has no $u)"
+        else echo "LOCAL     $u is missing, but $dst is a file: move it to $src, then link it"; fi
+        bad=1; continue ;;
+    esac
+    echo "LOCAL     $u is missing: copy $u.example and fill it in"; bad=1; continue
+  fi
   if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$src" ]; then
     [ -e "$dst" ] || { echo "BROKEN    $dst"; bad=1; }
     continue
@@ -62,7 +81,9 @@ while IFS= read -r f; do
   if [ -L "$dst" ]; then echo "LINKED-COPY $dst (its reader ignores links; make it a real file)"; bad=1
   elif ! cmp -s "$R/$f" "$dst"; then echo "DIFFERS   $dst vs copy $f"; bad=1
   fi
-done < <(git -C "$R" ls-files claude codex; for f in $LOCAL_COPIES; do echo "$f"; done)
+done < <(git -C "$R" ls-files claude codex)
+
+python3 "$R/codex-hooks.py" || bad=1
 
 # settings.json holds app-written state, so only its hooks/statusLine/plugin parts are compared.
 cur=$(jq -S '{hooks, statusLine, enabledPlugins, extraKnownMarketplaces}' "$HOME/.claude/settings.json" 2>/dev/null)
