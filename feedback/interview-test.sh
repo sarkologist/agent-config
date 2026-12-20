@@ -403,6 +403,9 @@ rm "$O/state/outcomes" "$O/state/outcomes-since"; ls "$O"/state/scans/*.md | xar
 touch "$O/state/scans/$(jq -n -r 'now - 3 * 86400 | strftime("%Y-%m-%d-%H%M%S")').md"   # the first scan, named the older way
 ov scan >/dev/null
 check "counts are complete from the first Monday after the first scan's file less --days" [ "$(cat "$O/state/outcomes-since")" = "$(jq -n -r 'now - 11 * 86400 | floor | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')" ]
+# The 11-day cutoff above can leave last week incomplete late in the week.
+# These checks need both fixture weeks to have complete counts.
+echo "$W1" > "$O/state/outcomes-since"
 # rows kept before asks were counted (6 fields): the table shows no asks for their week, and the
 # next scan rebuilds them with asks, keeping the start date
 sort "$O/state/outcomes" > "$O/before"; cp "$O/state/outcomes-since" "$O/since-before"
