@@ -389,6 +389,12 @@ check "a week's row: sessions, refusals, interrupts, rejections, friction per 10
   has <(echo "$out") "| $W1 | 2 | 2 | 1 | 0 | 15 | 1 | 0 | 0 | 1 | 5 | 0 |"
 check "the current week: scan signals not counted twice; refusals outside the week's sessions are apart, out of friction" \
   has <(echo "$out") "| $W0 (so far) | 1 | 1 | 0 | 1 | 20 | 0 | 1 | 2 | 0 | 20 | 20 |"
+# a claude -p run, as an eval starts it: its prompt is not something the user typed
+{ echo '{"type":"user","entrypoint":"sdk-cli","timestamp":"'"$(ts 0)"'","message":{"content":"prompt of a script"}}'; wu 0 '{"recap":"r","ask":"Go on?"}'; } > "$O/projects/-p/o3.jsonl"
+hours_ago 2 "$O/projects/-p/o3.jsonl"; ov scan >/dev/null
+check "a claude -p run counts neither as a session nor its questions as asked" \
+  has <(ov outcomes --weeks 4) "| $W0 (so far) | 1 | 1 | 0 | 1 | 20 | 0 | 1 | 2 | 0 | 20 | 20 |"
+check "its prompt is not listed as typed by the user" sh -c "! grep -rq 'prompt of a script' '$O/state/scans'"
 check "a week before counts were complete shows ?" has <(echo "$out") "| $(monday 21) | ? | ? | ? | ? | - | 0 | ? | 0 | 0 | - | - |"
 check "a fresh state counts from the first Monday after the first scan's cutoff" [ "$(cat "$O/state/outcomes-since")" = "$(jq -n -r 'now - 15 * 86400 | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')" ]
 check "refusals by subject, per week" sh -c "echo \"\$1\" | grep -qF '| git-policy rule 5 (destructive) | 0 | 0 | 2 | 1 |' && echo \"\$1\" | grep -qF '| checkout-lease | 0 | 0 | 0 | 1 |'" _ "$out"
