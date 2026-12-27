@@ -391,10 +391,17 @@ check "the current week: scan signals not counted twice; refusals outside the we
   has <(echo "$out") "| $W0 (so far) | 1 | 1 | 0 | 1 | 20 | 0 | 1 | 2 | 0 | 20 | 20 |"
 # a claude -p run, as an eval starts it: its prompt is not something the user typed
 { echo '{"type":"user","entrypoint":"sdk-cli","timestamp":"'"$(ts 0)"'","message":{"content":"prompt of a script"}}'; wu 0 '{"recap":"r","ask":"Go on?"}'; } > "$O/projects/-p/o3.jsonl"
-hours_ago 2 "$O/projects/-p/o3.jsonl"; ov scan >/dev/null
+# the same, started from a desktop session: it says claude-desktop, but has no origin
+sed 's/"sdk-cli"/"claude-desktop","promptSource":"sdk"/' "$O/projects/-p/o3.jsonl" > "$O/projects/-p/o4.jsonl"
+hours_ago 2 "$O/projects/-p/o3.jsonl" "$O/projects/-p/o4.jsonl"; ov scan >/dev/null
 check "a claude -p run counts neither as a session nor its questions as asked" \
   has <(ov outcomes --weeks 4) "| $W0 (so far) | 1 | 1 | 0 | 1 | 20 | 0 | 1 | 2 | 0 | 20 | 20 |"
 check "its prompt is not listed as typed by the user" sh -c "! grep -rq 'prompt of a script' '$O/state/scans'"
+printf '%s\n' '{"type":"user","entrypoint":"claude-desktop","promptSource":"sdk","origin":{"kind":"human"},"message":{"content":"typed in the app"}}' \
+  '{"type":"user","entrypoint":"sdk-ts","promptSource":"sdk","message":{"content":"typed in an editor plugin"}}' > "$P/sc8.jsonl"; hours_ago 2 "$P/sc8.jsonl"
+out2=$(scan)
+check "what the user types in the app or an editor plugin still counts" \
+  sh -c "grep -qx -- '- typed in the app' '$out2' && grep -qx -- '- typed in an editor plugin' '$out2'"
 check "a week before counts were complete shows ?" has <(echo "$out") "| $(monday 21) | ? | ? | ? | ? | - | 0 | ? | 0 | 0 | - | - |"
 check "a fresh state counts from the first Monday after the first scan's cutoff" [ "$(cat "$O/state/outcomes-since")" = "$(jq -n -r 'now - 15 * 86400 | (. / 86400 | ceil) as $d | ($d + ((7 - (($d + 3) % 7)) % 7)) * 86400 | strftime("%Y-%m-%d")')" ]
 check "refusals by subject, per week" sh -c "echo \"\$1\" | grep -qF '| git-policy rule 5 (destructive) | 0 | 0 | 2 | 1 |' && echo \"\$1\" | grep -qF '| checkout-lease | 0 | 0 | 0 | 1 |'" _ "$out"

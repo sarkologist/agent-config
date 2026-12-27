@@ -175,9 +175,9 @@ $(entries | jq -c --arg s "$id" 'select(.session == $s) | del(.session, .agent)'
 }
 
 # SCAN_JQ: reads transcript lines, prints {says, ints, rejs, streak, weeks}. says: what the user typed
-# (not tool results, hook or app messages, compaction summaries, or prompts of claude -p); ints: per interrupt (not one that
-# just follows a rejection), what the user typed next; rejs: per rejected tool call, the reason the user
-# gave with it, else what they typed next; streak: longest run of failed tool results. Lines a fork
+# (not tool results, hook or app messages, compaction summaries, or prompts of claude -p); ints: per
+# interrupt (not one that just follows a rejection), what the user typed next; rejs: per rejected tool
+# call, the reason the user gave with it, else what they typed next; streak: longest run of failed tool results. Lines a fork
 # copied from its parent keep the parent's sessionId; those whose parent transcript exists ($skip) are
 # left to the parent. weeks: per week the lines fall in (a line without a timestamp: $now's), the
 # counts of says, ints and rejs, runs: failed tool results reaching 5 in a row, in the week of the 5th,
@@ -189,7 +189,10 @@ def said: gsub("\\s+"; " ") | ltrimstr(" ") | .[0:300];
 def wk: (if type == "string" then (try (sub("\\.[0-9]+"; "") | fromdateiso8601) catch null) else null end) // $now
   | floor | (. / 86400 | floor) as $d | ($d - (($d + 3) % 7)) * 86400 | strftime("%Y-%m-%d");  # its Monday
 def typed($m): select(($m.isMeta // false) == false and ($m.isCompactSummary // false) == false)
-  | select($m.entrypoint? != "sdk-cli")   # a prompt given to claude -p, by a script or an eval
+  # not a prompt given to claude -p, by a script or an eval. Started from a desktop session it takes over that
+  # session's entrypoint, but the app marks what the user typed with an origin and claude -p does not.
+  | select($m.entrypoint? != "sdk-cli")
+  | select(($m.entrypoint? == "claude-desktop" and $m.promptSource? == "sdk" and $m.origin?.kind? == null) | not)
   | select(test("^\\s*$") | not) | select(test("^\\s*<(?!!--)") | not)
   | select(test("^Task \\(from the session that started this one\\)") | not);  # a brief, not typed
 def text_ev($m): if test("^\\s*\\[Request interrupted by user[^\\]]*\\]\\s*$") then {k: "int"} else typed($m) | {k: "say", t: said} end;
