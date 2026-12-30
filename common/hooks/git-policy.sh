@@ -613,7 +613,7 @@ EOF
 
 SL_LOADED= NSL=0
 slug_hit() {  # slug_hit OWNER/REPO -> 0 and HIT_TOP if a remote of an allowlisted checkout is that repo
-  local i s
+  local i s SLUG   # remote_slugs sets SLUG: keep the caller's, which names what was hit
   if [ -z "$SL_LOADED" ]; then
     SL_LOADED=1
     al_load
@@ -725,7 +725,6 @@ if [ -n "$connector" ]; then
     emit
   fi
   if slug "$GH_TARGET"; then
-    # Loading remotes in slug_hit also sets SLUG.
     where="allowlisted repo $SLUG"
     slug_hit "$SLUG" || exit 0
   else

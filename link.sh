@@ -17,7 +17,7 @@
 #   Claude Code: hook scripts and their config, CLAUDE.md                     -> file links work
 #   Claude Code: skills/<name> holding a plugin (tested 2026-12-08, 2.1.335)  -> link the directory
 #   Claude Code: skills/<name> holding a SKILL.md: a directory link loads it (tested 2026-12-14,
-#                2.1.312, claude -p, project-level .claude/skills; user-level untested) -> link the directory
+#                2.1.312, claude -p, project-level and user-level)            -> link the directory
 #   Codex: AGENTS.md                                                          -> file link works
 #   Codex: rules/*.rules, skills/<name>/SKILL.md   file link silently IGNORED -> link the directory
 #   Codex: hooks.json is shared with other installers. Check owned entries and trust with codex-hooks.py.
