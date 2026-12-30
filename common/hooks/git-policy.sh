@@ -117,6 +117,10 @@ emit() {
     1) name=default-branch ;; 2) name=push-consent ;; 3) name=blanket-staging ;; 4) name=immutable-dir ;;
     5) name=destructive ;; 6) name=outward ;; *) name=private ;;
   esac
+  # Agents asked the user, got a yes, and ran the command again into the same refusal, or left the
+  # work undone without handing it over; so every "ask the user" says how a yes is carried out.
+  # Inserted right after the phrase, before any allowed form the message goes on to name.
+  DENY_MSG=${DENY_MSG/ask the user/ask the user (the hook still refuses that command as it stands once they agree, so then give them just the refused command to run themselves, written with its full path (git -C /full/path) and any stash or branch named explicitly)}
   jq -nc --arg r "git-policy rule $DENY_N ($name): $DENY_MSG" \
     '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
   log_denial "git-policy rule $DENY_N ($name)" "$DENY_MSG"
