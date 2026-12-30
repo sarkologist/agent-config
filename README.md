@@ -6,7 +6,7 @@ under, the rules they share, and the checks that keep the setup honest.
 - **`git-policy.sh`** is a pre-action hook. In every repository it blocks git commands that lose
   what a `git revert` cannot bring back (force pushes, deleting unmerged branches, the usual ways of
   discarding uncommitted or stashed work, rewriting history wholesale or wiping the reflog), actions
-  that reach beyond git (deleting releases or their assets, adding or repointing
+  that reach beyond git (deleting releases or assets, uploading with `--clobber`, adding or repointing
   a git remote, deleting or renaming a repository or changing its visibility), and blanket staging,
   which sweeps in edits that are not the agent's. It blocks writes to raw-source folders listed in
   `git-policy.immutable`. For checkouts listed in `git-policy.repos` (meant for public repositories,
@@ -16,8 +16,10 @@ under, the rules they share, and the checks that keep the setup honest.
   request into such a repository, from any clone, and, while any checkout is listed, a `gh` merge
   whose target it cannot tell. For Codex GitHub connector coverage see below. Words on my private
   list (`git-policy.private`) may not reach such a repository: not in a pull request, issue, comment,
-  review, description or label that `gh` posts there, nor in a push of commits or branches that hold
-  them; text it cannot read, such as a body piped in, is refused there while the list exists.
+  review, description, label or release text that `gh` posts there, nor in pushed commits, ref names or
+  tag annotations. With a private list, name tags explicitly there so the hook can inspect them.
+  It refuses piped notes it cannot read. It checks release arguments and notes files, not the
+  contents of uploaded assets or automatically generated notes.
 
   For tag pushes where workflows mention tag filters, `gh workflow run` and `gh release` create,
   edit or upload, the hook warns without granting permission or overriding a refusal. The warning
@@ -27,7 +29,7 @@ under, the rules they share, and the checks that keep the setup honest.
   Other allowed actions a revert cannot undo include pushes to public repositories,
   `gh` actions such as comments, deleting or
   overwriting files outside git (`rm`, `git rm -f`, redirection), which loses uncommitted edits as
-  well as untracked files, and `git reset --merge`. 905 tests.
+  well as untracked files, and `git reset --merge`. 924 tests.
 - **`checkout-lease.sh`** keeps two agent sessions out of one checkout. A session claims a checkout
   just by editing in it; a second session is refused and sent to a git worktree. Nothing to remember,
   so nothing to forget. 84 tests.
