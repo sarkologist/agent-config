@@ -20,9 +20,8 @@
 #                           A variable set to literal text earlier in the command (M=/path; git -C "$M" ...) is
 #                           read as if written out, in a second pass that can only add rule 5 denials
 #                           (and rule 7's, for a body file named by such a variable)
-#   rule 6 outward:         effects beyond git or a wider audience: git remote add/set-url; tag pushes where
-#                           a workflow runs on tags; gh repo delete/rename/edit --visibility/create --public;
-#                           gh release create/edit/delete/upload; gh workflow run
+#   rule 6 outward:         git remote add/set-url; gh repo delete/rename/edit --visibility/create --public;
+#                           gh release delete/delete-asset
 #   rule 7 private:         publishing a word from the user's private list to an allowlisted (public) repo:
 #                           gh pr/issue create/edit/comment/close/reopen, gh pr review, gh repo edit, gh label
 #                           create/edit (their arguments, a heredoc on stdin, the file --body-file names);
@@ -31,7 +30,8 @@
 #                           remote). Whole words, any case. Text the hook cannot read (from $(...), a pipe,
 #                           a file the same command writes; a push after a commit or checkout in the same
 #                           command) is refused for an allowlisted repo
-# Everything else (plain pushes, PRs, merges in non-allowlisted repos) is allowed: it is undone by a revert.
+# Warn only: pushes of tags where workflows mention tag filters, gh release create/edit/upload,
+# and gh workflow run. The shared instructions cover approval before the command runs.
 #
 # Config (one entry per line; `~` allowed; blank and `#` lines ignored):
 #   ~/.claude/hooks/git-policy.repos      <repo path>[<TAB>push]  allowlist for rules 1-2 (public repos,
@@ -110,7 +110,7 @@ case $TOOL in
 esac
 
 # ---------------------------------------------------------------- deny bookkeeping
-DENY_N= DENY_MSG=
+DENY_N= DENY_MSG= RELEASE_WARNING=
 emit() {
   local name
   case $DENY_N in
@@ -1163,7 +1163,7 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
       git -C "$d" show-ref -q --verify "refs/tags/$t" 2>/dev/null &&
         ! git -C "$d" show-ref -q --verify "refs/heads/$t" 2>/dev/null && tags=1
     done
-    [ $tags = 1 ] && deny 6 "git push of tags in $RI_TOP, where a workflow runs on tag pushes (likely a release); ask the user"
+    [ $tags = 1 ] && RELEASE_WARNING=1
   fi
   if [ $n = 0 ] && [ -n "$RI_BRANCH" ]; then tg[0]=$RI_BRANCH; n=1; fi
   for t in "${tg[@]}"; do
@@ -1494,9 +1494,9 @@ do_gh() {  # do_gh ARGS... -> rules 1 and 6 on gh subcommands
       r7_gh "$@" ;;
     repo:create)
       for t; do case $t in --public) deny 6 "gh repo create --public publishes the repo; ask the user" ;; esac; done ;;
-    release:create|release:edit|release:delete|release:upload|release:delete-asset)
-      deny 6 "gh release ${NO[1]} publishes or changes a release that others may already have fetched; ask the user" ;;
-    workflow:run) deny 6 "gh workflow run triggers CI jobs that may deploy or publish; ask the user" ;;
+    release:delete|release:delete-asset)
+      deny 6 "gh release ${NO[1]} deletes a release or asset. Only the user can run this command." ;;
+    release:create|release:edit|release:upload|workflow:run) RELEASE_WARNING=1 ;;
     pr:merge) gh_merge "$@" ;;
     pr:create|pr:edit|pr:comment|pr:review|pr:close|pr:reopen|issue:create|issue:edit|issue:comment|issue:close|issue:reopen|label:create|label:edit) r7_gh "$@" ;;
     api:*) gh_api "${@:2}" ;;
@@ -2111,4 +2111,9 @@ if tokenize "$CMD"; then
   fi
 fi
 [ -n "$DENY_N" ] && emit
+# Emit once, after both passes. Never grant permission or mask another rule's denial.
+if [ -n "$RELEASE_WARNING" ]; then
+  jq -nc --arg msg "git-policy release warning: this command may publish or deploy. Before any further release, check who is affected and what rollback leaves behind. Ask if others are affected, rollback is difficult or either is unclear, unless already approved." \
+    '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$msg}}'
+fi
 exit 0
