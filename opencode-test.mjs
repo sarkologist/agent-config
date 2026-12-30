@@ -57,6 +57,14 @@ try {
   const messages = []
   await step({ sessionID: "ses_one", messages })
   assert.deepEqual(messages, [])
+  const release = { command: "gh release create v2" }
+  assert.deepEqual(await run("shell", release), release)
+  await step({ sessionID: "ses_two", messages })
+  assert.deepEqual(messages, [])
+  await step({ sessionID: "ses_one", messages })
+  assert.match(messages[0].text, /release warning/)
+  await step({ sessionID: "ses_one", messages })
+  assert.equal(messages.length, 1)
   console.log("OpenCode plugin checks passed")
 } finally {
   rmSync(home, { recursive: true, force: true })

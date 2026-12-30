@@ -38,6 +38,8 @@ export default {
   id: "agent-config",
   async setup(ctx) {
     const cwd = ctx.location.directory
+    // OpenCode gets the same reminder as Claude and Codex on the next model step.
+    const warnings = new Map()
     // The shared scripts silently allow when these executables are missing.
     const missing = ["jq", "git"].filter(cmd => spawnSync(cmd, ["--version"]).status !== 0)
     await ctx.tool.transform(tools => {
@@ -52,10 +54,13 @@ export default {
             }
             const tool_input = argumentsFor(id, input)
             const data = { cwd, session_id, hook_event_name: "PreToolUse", tool_name, tool_input }
+            let warning
             for (const name of ["git-policy", "checkout-lease"]) {
               const { hookSpecificOutput: result } = await hook(name, data)
               if (result?.permissionDecision === "deny") throw new Error(result.permissionDecisionReason)
+              if (result?.additionalContext) warning = result.additionalContext
             }
+            if (warning) warnings.set(session_id, warning)
             // Only these helpers need the session ID. Leave other commands
             // intact for OpenCode's permission checks and command display.
             if (id === "shell" && /(?:test-slot|agent-feedback)\.sh/.test(input.command)) {
@@ -70,6 +75,11 @@ export default {
     })
     // A session can resume after going idle. Keep its lease until expiry.
     await ctx.session.hook("experimental.step", async step => {
+      const warning = warnings.get(step.sessionID)
+      if (warning) {
+        warnings.delete(step.sessionID)
+        step.messages.push({ text: warning, description: "Git policy" })
+      }
       const result = await hook("test-slot", { cwd, session_id: step.sessionID }, ["hook"])
       const text = result.reason || result.systemMessage
       if (text) step.messages.push({ text, description: "Test slot" })

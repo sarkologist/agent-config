@@ -67,7 +67,7 @@ printf '# test allowlist\n%s\n\n%s\n' "$T/repo" "$T/other" > "$GIT_POLICY_REPOS"
 printf '# test immutable\n%s\t%s\n%s\t%s\n' "$T/vault" 'raw/**' "$T/vault" '!raw/my survey paper/**' > "$GIT_POLICY_IMMUTABLE"
 
 PASS=0 FAIL=0
-# run_case <deny|allow> <rule or ""> <tool_name> <cwd> <tool_input json>
+# run_case <deny|allow|warn> <rule or ""> <tool_name> <cwd> <tool_input json>
 run_case() {
   local expect=$1 rule=$2 tool=$3 cwd=$4 ti=$5 json out rc ok=0 desc
   desc="$expect${rule:+ $rule} $tool @${cwd#$T/}: $(printf '%s' "$ti" | jq -r '.command // .file_path // .patch // tostring' 2>/dev/null | tr '\n' ' ' | sed "s|$T/||g")"
@@ -76,6 +76,10 @@ run_case() {
   if [ $rc -eq 0 ]; then
     if [ "$expect" = allow ]; then
       [ -z "$out" ] && ok=1
+    elif [ "$expect" = warn ]; then
+      printf '%s' "$out" | jq -se 'length == 1 and (.[0].hookSpecificOutput |
+        .hookEventName == "PreToolUse" and (has("permissionDecision") | not) and
+        (.additionalContext | contains("release warning")))' >/dev/null && ok=1
     else
       case $out in *'permissionDecision":"deny"'*"rule $rule "*) ok=1 ;; esac
     fi
@@ -610,17 +614,34 @@ run_case deny 6 Bash "$F" "$(sh_ 'gh repo edit --visibility public')"
 run_case deny 6 Bash "$F" "$(sh_ 'gh repo delete me/x --yes')"
 run_case deny 6 Bash "$F" "$(sh_ 'gh repo create x --public')"
 run_case allow "" Bash "$F" "$(sh_ 'gh repo create x --private')"
-run_case deny 6 Bash "$F" "$(sh_ 'gh release create v1 --notes "x"')"
+run_case warn "" Bash "$F" "$(sh_ 'gh release create v1 --notes "x"')"
 run_case deny 6 Bash "$F" "$(sh_ 'gh -R me/x release delete v1')"
-run_case deny 6 Bash "$F" "$(sh_ 'gh workflow run deploy.yml')"
+run_case warn "" Bash "$F" "$(sh_ 'gh workflow run deploy.yml')"
 run_case allow "" Bash "$F" "$(sh_ 'gh pr view 3 && gh pr list')"
 run_case allow "" Bash "$F" "$(sh_ 'git push origin v1 && git push --tags')"
 mkdir -p "$F/.github/workflows"; printf 'on:\n  push:\n    tags:\n      - "*"\n' > "$F/.github/workflows/release.yml"
-run_case deny 6 Bash "$F" "$(sh_ 'git push --tags')"
-run_case deny 6 Bash "$F" "$(sh_ 'git push origin refs/tags/v1')"
-run_case deny 6 Bash "$F" "$(sh_ 'git push --follow-tags origin main')"
-run_case deny 6 Bash "$F" "$(sh_ 'git push origin v1')"
+run_case warn "" Bash "$F" "$(sh_ 'git push --tags')"
+run_case warn "" Bash "$F" "$(sh_ 'git push origin refs/tags/v1')"
+run_case warn "" Bash "$F" "$(sh_ 'git push --follow-tags origin main')"
+run_case warn "" Bash "$F" "$(sh_ 'git push origin v1')"
 run_case allow "" Bash "$F" "$(sh_ 'git push origin topic')"
+
+run_case warn "" exec_command "$F" '{"cmd":"git push upstream refs/tags/review/123"}'
+run_case warn "" Bash "$F" "$(sh_ 'gh -R me/x release edit v1 --draft=false')"
+run_case deny 6 Bash "$F" "$(sh_ 'flag=--clobber; gh release upload v1 build.zip "$flag"')"
+run_case warn "" Bash "$F" "$(sh_ 'git push origin tag v1')"
+run_case warn "" Bash "$F" "$(sh_ 'git -c push.followTags=true push origin topic')"
+run_case deny 6 Bash "$F" "$(sh_ 'gh release upload v1 build.zip --clobber')"
+run_case deny 6 Bash "$F" "$(sh_ 'gh -R me/x release upload --clobber=true v1 build.zip')"
+run_case warn "" Bash "$F" "$(sh_ 'gh release upload v1 build.zip --clobber=false')"
+run_case warn "" Bash "$F" "$(sh_ 'gh release upload v1 build.zip')"
+run_case warn "" Bash "$F" "$(sh_ 'git push --tags && gh workflow run deploy.yml')"
+run_case allow "" Bash "$F" "$(sh_ 'gh release view v1')"
+run_case deny 6 Bash "$F" "$(sh_ 'gh release delete-asset v1 build.zip')"
+run_case deny 6 Bash "$F" "$(sh_ 'gh workflow run deploy.yml && gh repo delete me/x')"
+run_case deny 5 Bash "$F" "$(sh_ 'git push --force origin refs/tags/v1')"
+run_case deny 2 Bash "$R" "$(sh_ 'gh workflow run build && git push origin feat')"
+run_case deny 1 Bash "$R" "$(sh_ 'gh release create v1 && git push origin main')"
 
 echo "== denials are logged"
 check() {  # check <desc> <condition...>
@@ -1313,6 +1334,7 @@ printf '# test allowlist\n%s\tpush\n\n%s\n' "$T/repo" "$T/other" > "$GIT_POLICY_
 rm -f "$GIT_POLICY_PRIVATE"
 run_case allow "" Bash "$R" "$(sh_ 'gh pr create --title x --body "my blue heron"')"
 printf '# private words\n\n  blue heron  \r\nZephyr\nquokka\n' > "$GIT_POLICY_PRIVATE"
+run_case deny 7 Bash "$R" "$(sh_ 'gh workflow run deploy && gh pr create --title x --body "my blue heron drafts"')"
 run_case deny 7 Bash "$R" "$(sh_ 'gh pr create --title x --body "my blue heron drafts"')"
 run_case deny 7 Bash "$WT" "$(sh_ 'gh pr create -t x -b "ZEPHYR notes"')"
 run_case deny 7 Bash "$R" "$(sh_ 'gh pr create --title "quokka: a fix" --body ok')"
@@ -1354,6 +1376,17 @@ Changes for the quokka repo
 EOF")"
 printf 'about the Zephyr drafts\n' > "$T/body-priv.md"
 printf 'nothing private\n' > "$T/body-ok.md"
+run_case deny 7 Bash "$R" "$(sh_ 'gh release create v2 -nquokka')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh release edit v2 -tquokka')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh release create v2 --notes "my blue heron"')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh release edit v2 -t quokka')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh release upload v2 quokka.zip')"
+run_case deny 7 Bash "$F" "$(sh_ "gh -R pub-owner/pub-repo release create v2 --notes-file=$T/body-priv.md")"
+run_case deny 7 Bash "$R" "$(sh_ "gh release edit v2 --notes-file $T/body-priv.md")"
+run_case deny 7 Bash "$R" "$(sh_ "gh release create v2 -F $T/body-priv.md")"
+run_case deny 7 Bash "$R" "$(sh_ 'gh release create v2 -F - <<< quokka')"
+run_case warn "" Bash "$R" "$(sh_ "gh release create v2 -F $T/body-ok.md")"
+run_case warn "" Bash "$F" "$(sh_ 'gh release create v2 --notes quokka')"
 run_case deny 7 Bash "$R" "$(sh_ "gh pr edit 3 --body-file $T/body-priv.md")"
 run_case deny 7 Bash "$R" "$(sh_ "gh pr edit 3 --body-file=$T/body-priv.md")"
 run_case deny 7 Bash "$R" "$(sh_ "gh pr edit 3 -F $T/body-priv.md")"
@@ -1425,6 +1458,27 @@ run_case allow "" Bash "$R" "$(sh_ 'gh pr close 3')"
 run_case allow "" Bash "$R" "$(sh_ 'gh pr create -d -R someone/else --body quokka')"
 # pushes: a variable refspec is read; $(...) is HEAD; a delete checks nothing; names, paths, other remotes
 q git -C "$R" worktree add -b priv-clean "$T/clean-wt" main
+mkdir -p "$T/clean-wt/.github/workflows"
+cp "$F/.github/workflows/release.yml" "$T/clean-wt/.github/workflows/release.yml"
+q git -C "$T/clean-wt" tag -a v2 -m "quokka notes"
+q git -C "$T/clean-wt" tag -a v3 -m "public notes"
+q git -C "$T/clean-wt" tag v4-quokka
+q git -C "$T/clean-wt" tag v6 priv-base
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push origin tag v6')"
+run_case warn "" Bash "$T/clean-wt" "$(sh_ 'git push origin tag v3')"
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git -c push.followTags=true push origin HEAD')"
+q git -C "$T/clean-wt" config push.followTags true
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push origin HEAD')"
+run_case allow "" Bash "$T/clean-wt" "$(sh_ 'git push --no-follow-tags origin HEAD')"
+run_case allow "" Bash "$T/clean-wt" "$(sh_ 'git -cpush.followtags=false push origin HEAD')"
+q git -C "$T/clean-wt" config --unset push.followTags
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push origin --tags')"
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push --follow-tags origin HEAD')"
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push origin refs/tags/v2')"
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push origin v2')"
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push origin refs/tags/v4-quokka')"
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git tag -a v5 -m quokka && git push origin refs/tags/v5')"
+run_case warn "" Bash "$T/clean-wt" "$(sh_ 'git push origin refs/tags/v3')"
 run_case allow "" Bash "$T/priv-wt" "$(sh_ 'BR=priv-clean; git push -u origin "$BR"')"
 run_case deny 7 Bash "$T/priv-wt" "$(sh_ 'BR=priv-base; git push -u origin "$BR"')"
 run_case allow "" Bash "$T/clean-wt" "$(sh_ 'git push -u origin "$(git branch --show-current)"')"

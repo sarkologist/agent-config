@@ -18,20 +18,20 @@
 #                           file as it stands, in the working tree and the index, is in a commit on a local
 #                           branch at the same path, in a command of a few simple forms (safe_discard).
 #                           A variable set to literal text earlier in the command (M=/path; git -C "$M" ...) is
-#                           read as if written out, in a second pass that can only add rule 5 denials
-#                           (and rule 7's, for a body file named by such a variable)
-#   rule 6 outward:         effects beyond git or a wider audience: git remote add/set-url; tag pushes where
-#                           a workflow runs on tags; gh repo delete/rename/edit --visibility/create --public;
-#                           gh release create/edit/delete/upload; gh workflow run
+#                           read as if written out, in a second pass that checks rules 5 and 7 as well as
+#                           destructive release uploads
+#   rule 6 outward:         git remote add/set-url; gh repo delete/rename/edit --visibility/create --public;
+#                           gh release delete/delete-asset or upload --clobber
 #   rule 7 private:         publishing a word from the user's private list to an allowlisted (public) repo:
 #                           gh pr/issue create/edit/comment/close/reopen, gh pr review, gh repo edit, gh label
-#                           create/edit (their arguments, a heredoc on stdin, the file --body-file names);
+#                           create/edit, gh release create/edit/upload (arguments, body and notes files, stdin);
 #                           gh api writes to one (GraphQL mutations while any is allowlisted); git push (ref
 #                           names, and the messages, added lines and added paths of commits not yet on that
 #                           remote). Whole words, any case. Text the hook cannot read (from $(...), a pipe,
 #                           a file the same command writes; a push after a commit or checkout in the same
 #                           command) is refused for an allowlisted repo
-# Everything else (plain pushes, PRs, merges in non-allowlisted repos) is allowed: it is undone by a revert.
+# Warn only: pushes of tags where workflows mention tag filters, gh release create/edit/upload,
+# and gh workflow run. The shared instructions cover approval before the command runs.
 #
 # Config (one entry per line; `~` allowed; blank and `#` lines ignored):
 #   ~/.claude/hooks/git-policy.repos      <repo path>[<TAB>push]  allowlist for rules 1-2 (public repos,
@@ -66,7 +66,7 @@ REPOS_FILE=${GIT_POLICY_REPOS:-$HOME/.claude/hooks/git-policy.repos}
 GH=${GIT_POLICY_GH:-gh}
 GH_SECS=${GIT_POLICY_GH_SECS:-10}
 GITCMDS=0   # git and gh commands seen so far in this tool call
-VPASS=      # set in the second pass, which reads variables (rules 5 and 7 only)
+VPASS=      # set in the second pass, which reads variables (5, 7 and release clobber)
 VARS=$'\n'  # NAME=value lines, the latest first; an empty value is not known
 OTHERDIR=   # set when a command runs in a directory the parser does not follow (env -C, sudo -D)
 IMM_FILE=${GIT_POLICY_IMMUTABLE:-$HOME/.claude/hooks/git-policy.immutable}
@@ -110,7 +110,7 @@ case $TOOL in
 esac
 
 # ---------------------------------------------------------------- deny bookkeeping
-DENY_N= DENY_MSG=
+DENY_N= DENY_MSG= RELEASE_WARNING=
 emit() {
   local name
   case $DENY_N in
@@ -132,7 +132,7 @@ log_denial() {
     perl -e 'alarm shift; exec @ARGV' 3 "$BASH" "$f" denial "$1" "$2" </dev/null; : ) >/dev/null 2>&1
 }
 deny() {
-  [ -n "$VPASS" ] && [ "$1" != 5 ] && [ "$1" != 7 ] && return
+  [ -n "$VPASS" ] && [ "$1" != 5 ] && [ "$1" != 7 ] && [ "$3" != clobber ] && return
   if [ -z "$DENY_N" ] || [ "$1" -lt "$DENY_N" ]; then DENY_N=$1 DENY_MSG=$2; fi
   [ "$DENY_N" = 1 ] && emit
 }
@@ -815,8 +815,8 @@ r7_file() {
 }
 
 # r7_gh ARGS... -> rule 7 on gh commands that post text: pr/issue create/edit/comment/close/reopen,
-# pr review, repo edit, label create/edit. Checked: the arguments (not the paths of body files),
-# the heredoc or here-string on stdin where --body-file - reads it, and the file --body-file/-F
+# pr review, repo edit, label create/edit, release create/edit/upload. Checked: the arguments (not the paths of body files),
+# the heredoc or here-string on stdin where --body-file - reads it, and the file --body-file/--notes-file/-F
 # names. Text the hook cannot know (a body from $(...) or a pipe, a file written in the same
 # command) is refused for an allowlisted repository; a variable set to literal text is read in the
 # second pass, where words arrive expanded, so the first pass leaves it to that pass.
@@ -839,8 +839,9 @@ r7_gh() {
       --repo=*) tg=$tg${t#--repo=}$NL; [ -n "${t#--repo=}" ] || emp=1 ;;
       --repo) nx=R ;;
       --body-file=*) f=$f${t#--body-file=}$NL ;;
-      --body-file) nx=F ;;
-      --body|--title|--comment|--description|--name) nx=x ;;
+      --notes-file=*) f=$f${t#--notes-file=}$NL ;;
+      --body-file|--notes-file) nx=F ;;
+      --body|--notes|--title|--comment|--description|--name) nx=x ;;
       --*) ;;
       -?*)
         cl=${t#-}; k=0
@@ -849,7 +850,12 @@ r7_gh() {
           case $ch in
             R) t=${cl:k+1}; case $t in =) emp=1 ;; '') nx=R ;; *) tg=$tg${t#=}$NL ;; esac; break ;;
             F) t=${cl:k+1}; if [ -n "$t" ]; then f=$f${t#=}$NL; else nx=F; fi; break ;;
-            b|t) [ $((k+1)) -eq ${#cl} ] && nx=x; break ;;
+            b|t|n)
+              # In -nTEXT or -tTITLE the flag would hide a whole word at the start.
+              if [ $((k+1)) -eq ${#cl} ]; then nx=x
+              elif [ "${NO[0]}" = release ]; then txt=$txt${cl:k+1}$NL
+              fi
+              break ;;
           esac
           k=$((k+1))
         done ;;
@@ -917,6 +923,10 @@ r7_push() {
   priv_load
   [ -n "$PRIV_PAT" ] || return
   [ $dflag = 1 ] && return
+  if [ "$implicit_tags" = 1 ]; then
+    deny 7 "git push --tags/--follow-tags can publish tags the private list check cannot see. Name tags explicitly and use --no-follow-tags if needed."
+    return
+  fi
   if [ -n "$R7_GITW" ]; then
     deny 7 "git push from allowlisted (public) repo $RI_TOP after git $R7_GITW in the same command: the hook reads what a push sends before the command runs, while the user keeps a private list ($PRIV_FILE); run the push as its own command"
     return
@@ -935,13 +945,18 @@ r7_push() {
   [ ${#revs[@]} -gt 0 ] || { revs=(HEAD); txt=$txt$RI_BRANCH$NL; }
   s=${rname:-origin}
   git -C "$d" remote 2>/dev/null | grep -qxF -- "$s" && rem=--remotes=$s
+  # git log peels tags to commits. Read the annotation directly as well.
   priv_hit < <({ printf '%s' "$txt"
+    for s in "${revs[@]}"; do
+      [[ $s == -* ]] && continue
+      git -C "$d" cat-file tag "$s" 2>/dev/null
+    done
     git -C "$d" log --format=%B "${revs[@]}" --not "$rem" 2>/dev/null
     git -C "$d" log --format= --name-only --diff-filter=AR "${revs[@]}" --not "$rem" 2>/dev/null
     git -C "$d" log -p -U0 --format= --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ \
       "${revs[@]}" --not "$rem" 2>/dev/null | grep -v -e '^+++ b/' -e '^+++ /dev/null' | grep '^+'; } |
     head -c 33554432) || return
-  priv_msg "git push" "allowlisted (public) repo $RI_TOP, in a ref name or a commit not yet on that remote (amend it before pushing)"
+  priv_msg "git push" "allowlisted (public) repo $RI_TOP, in a ref name, tag annotation or commit not yet on that remote (amend it before pushing)"
 }
 
 is_cloud() {
@@ -1086,11 +1101,13 @@ pr_merged() {
   return 1
 }
 
-r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
-  local d=$1 t skip=0 dd=0 remote=0 all=0 force=0 lease=0 del=0 dflag=0 tags=0 src dst hit= n=0 main= cl k rname=
+r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 7 and release warning)
+  local d=$1 t skip=0 dd=0 remote=0 all=0 force=0 lease=0 del=0 dflag=0 tags=0 implicit_tags=0 src dst hit= n=0 main= cl k rname=
   shift
   repo_info "$d" || return
   local -a tg srcs
+  local follow tag_arg=0
+  follow=$(git -C "$d" "${follow_config[@]}" config --bool --get push.followTags 2>/dev/null)
   # git takes any unambiguous prefix of a long option (--del, --force-with-l=, --pru), so match the
   # shortest unambiguous prefix; --no-delete turns --delete back off. Words after -- are still the
   # remote and refspecs.
@@ -1109,7 +1126,9 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
         --force|--force-w*|--pru*) force=1; continue ;;
         --de|--del*) dflag=1; continue ;;
         --no-de|--no-del*) dflag=0; continue ;;
-        --ta|--tag*|--fol*) tags=1; continue ;;
+        --ta|--tag*) implicit_tags=1; continue ;;
+        --fol*) follow=true; continue ;;
+        --no-fol*) follow=false; continue ;;
         --*) continue ;;
         -?*)
           cl=${t#-}; k=0
@@ -1125,6 +1144,11 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
       esac
     fi
     if [ $remote = 0 ]; then remote=1 rname=$t; continue; fi
+    if [ $tag_arg = 1 ]; then
+      t=refs/tags/$t; tag_arg=0
+    elif [ "$t" = tag ]; then
+      tag_arg=1; continue
+    fi
     case $t in +*) force=1 ;; esac
     case $t in :|+:) all=1; continue ;; esac  # every matching branch, the default branch among them
     src=${t#+} dst=${t#+}
@@ -1139,6 +1163,8 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
     case $dst in HEAD|@) dst=$RI_BRANCH ;; esac
     tg[n]=$dst; n=$((n+1))
   done
+  [ "$follow" = true ] && implicit_tags=1
+  [ $implicit_tags = 1 ] && tags=1
   # deleting: --delete as it stands after the last --delete/--no-delete, or any :dst refspec
   del=$dflag
   for ((k = 0; k < n; k++)); do [ -n "${srcs[k]}" ] || [ -z "${tg[k]}" ] || del=1; done
@@ -1163,7 +1189,7 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 6)
       git -C "$d" show-ref -q --verify "refs/tags/$t" 2>/dev/null &&
         ! git -C "$d" show-ref -q --verify "refs/heads/$t" 2>/dev/null && tags=1
     done
-    [ $tags = 1 ] && deny 6 "git push of tags in $RI_TOP, where a workflow runs on tag pushes (likely a release); ask the user"
+    [ $tags = 1 ] && RELEASE_WARNING=1
   fi
   if [ $n = 0 ] && [ -n "$RI_BRANCH" ]; then tg[0]=$RI_BRANCH; n=1; fi
   for t in "${tg[@]}"; do
@@ -1483,7 +1509,7 @@ r5_local() {  # r5_local SUB DIR ARGS... -> rules 5 and 6 on non-push git subcom
   esac
 }
 
-do_gh() {  # do_gh ARGS... -> rules 1 and 6 on gh subcommands
+do_gh() {  # do_gh ARGS... -> rules 1, 6, 7 and release warning
   GITCMDS=$((GITCMDS + 1))
   local t
   nonopt "-R --repo" "$@"
@@ -1494,9 +1520,21 @@ do_gh() {  # do_gh ARGS... -> rules 1 and 6 on gh subcommands
       r7_gh "$@" ;;
     repo:create)
       for t; do case $t in --public) deny 6 "gh repo create --public publishes the repo; ask the user" ;; esac; done ;;
-    release:create|release:edit|release:delete|release:upload|release:delete-asset)
-      deny 6 "gh release ${NO[1]} publishes or changes a release that others may already have fetched; ask the user" ;;
-    workflow:run) deny 6 "gh workflow run triggers CI jobs that may deploy or publish; ask the user" ;;
+    release:delete|release:delete-asset)
+      deny 6 "gh release ${NO[1]} deletes a release or asset. Only the user can run this command." ;;
+    release:create|release:edit|release:upload)
+      if [ "${NO[1]}" = upload ]; then
+        for t; do
+          case $t in
+            --) break ;;
+            --clobber=false|--clobber=False|--clobber=FALSE|--clobber=0|--clobber=f|--clobber=F) ;;
+            --clobber|--clobber=*) deny 6 "gh release upload --clobber deletes the old asset before the upload succeeds. Upload under a new name." clobber ;;
+          esac
+        done
+      fi
+      RELEASE_WARNING=1
+      r7_gh "$@" ;;
+    workflow:run) RELEASE_WARNING=1 ;;
     pr:merge) gh_merge "$@" ;;
     pr:create|pr:edit|pr:comment|pr:review|pr:close|pr:reopen|issue:create|issue:edit|issue:comment|issue:close|issue:reopen|label:create|label:edit) r7_gh "$@" ;;
     api:*) gh_api "${@:2}" ;;
@@ -1785,7 +1823,8 @@ run_fd() {  # run_fd FD LEVEL: a shell runs what FD holds, if a heredoc or here-
 }
 
 do_git() {  # do_git LEVEL ARGS-after-git...
-  local lvl=$1 gd=$CURDIR t sub
+  local lvl=$1 gd=$CURDIR t sub config
+  local -a follow_config
   shift
   GITCMDS=$((GITCMDS + 1))
   while [ $# -gt 0 ]; do
@@ -1793,7 +1832,14 @@ do_git() {  # do_git LEVEL ARGS-after-git...
     case $t in
       -C) [ $# -ge 2 ] || return; resolve "$2" "$gd"; gd=$RES; shift 2 ;;
       -C?*) resolve "${t#-C}" "$gd"; gd=$RES; shift ;;
-      -c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env) shift; [ $# -gt 0 ] && shift ;;
+      -c|-c?*)
+        if [ "$t" = -c ]; then shift; [ $# -gt 0 ] || return; config=$1; else config=${t#-c}; fi
+        # Only pass the boolean being queried to git, never arbitrary -c options.
+        case ${config%%=*} in
+          [Pp][Uu][Ss][Hh].[Ff][Oo][Ll][Ll][Oo][Ww][Tt][Aa][Gg][Ss]) follow_config=(-c "$config") ;;
+        esac
+        shift ;;
+      --git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env) shift; [ $# -gt 0 ] && shift ;;
       --*=*|-c?*) shift ;;
       -*) shift ;;
       *) break ;;
@@ -1803,7 +1849,7 @@ do_git() {  # do_git LEVEL ARGS-after-git...
   sub=$1; shift
   case $sub in
     commit|merge|rebase|cherry-pick|am|pull|revert|reset|checkout|switch|update-ref) R7_GITW=$sub ;;
-    branch) nonopt "" "$@"; [ ${#NO[@]} -gt 0 ] && R7_GITW=$sub ;;
+    branch|tag) nonopt "" "$@"; [ ${#NO[@]} -gt 0 ] && R7_GITW=$sub ;;
   esac
   case $sub in
     commit) r3_commit "$@"; r1_commit "$gd" ;;
@@ -2111,4 +2157,9 @@ if tokenize "$CMD"; then
   fi
 fi
 [ -n "$DENY_N" ] && emit
+# Emit once, after both passes. Never grant permission or mask another rule's denial.
+if [ -n "$RELEASE_WARNING" ]; then
+  jq -nc --arg msg "git-policy release warning: this command may publish or deploy. Before any further release, check who is affected and what rollback leaves behind. Ask if others are affected, rollback is difficult or either is unclear, unless already approved." \
+    '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$msg}}'
+fi
 exit 0
