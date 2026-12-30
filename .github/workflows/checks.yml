@@ -32,6 +32,8 @@ jobs:
         run: bash claude/hooks/checkout-lease-test.sh
       - name: test-slot tests
         run: bash claude/hooks/test-slot-test.sh
+      - name: worktree-sweep tests
+        run: bash claude/hooks/worktree-sweep-test.sh
       - name: chrome-window tests
         run: bash claude/hooks/chrome-window-test.sh
       - name: agent-feedback interview tests
