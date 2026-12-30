@@ -628,6 +628,9 @@ run_case allow "" Bash "$F" "$(sh_ 'git push origin topic')"
 
 run_case warn "" exec_command "$F" '{"cmd":"git push upstream refs/tags/review/123"}'
 run_case warn "" Bash "$F" "$(sh_ 'gh -R me/x release edit v1 --draft=false')"
+run_case deny 6 Bash "$F" "$(sh_ 'flag=--clobber; gh release upload v1 build.zip "$flag"')"
+run_case warn "" Bash "$F" "$(sh_ 'git push origin tag v1')"
+run_case warn "" Bash "$F" "$(sh_ 'git -c push.followTags=true push origin topic')"
 run_case deny 6 Bash "$F" "$(sh_ 'gh release upload v1 build.zip --clobber')"
 run_case deny 6 Bash "$F" "$(sh_ 'gh -R me/x release upload --clobber=true v1 build.zip')"
 run_case warn "" Bash "$F" "$(sh_ 'gh release upload v1 build.zip --clobber=false')"
@@ -1373,6 +1376,8 @@ Changes for the quokka repo
 EOF")"
 printf 'about the Zephyr drafts\n' > "$T/body-priv.md"
 printf 'nothing private\n' > "$T/body-ok.md"
+run_case deny 7 Bash "$R" "$(sh_ 'gh release create v2 -nquokka')"
+run_case deny 7 Bash "$R" "$(sh_ 'gh release edit v2 -tquokka')"
 run_case deny 7 Bash "$R" "$(sh_ 'gh release create v2 --notes "my blue heron"')"
 run_case deny 7 Bash "$R" "$(sh_ 'gh release edit v2 -t quokka')"
 run_case deny 7 Bash "$R" "$(sh_ 'gh release upload v2 quokka.zip')"
@@ -1458,6 +1463,15 @@ cp "$F/.github/workflows/release.yml" "$T/clean-wt/.github/workflows/release.yml
 q git -C "$T/clean-wt" tag -a v2 -m "quokka notes"
 q git -C "$T/clean-wt" tag -a v3 -m "public notes"
 q git -C "$T/clean-wt" tag v4-quokka
+q git -C "$T/clean-wt" tag v6 priv-base
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push origin tag v6')"
+run_case warn "" Bash "$T/clean-wt" "$(sh_ 'git push origin tag v3')"
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git -c push.followTags=true push origin HEAD')"
+q git -C "$T/clean-wt" config push.followTags true
+run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push origin HEAD')"
+run_case allow "" Bash "$T/clean-wt" "$(sh_ 'git push --no-follow-tags origin HEAD')"
+run_case allow "" Bash "$T/clean-wt" "$(sh_ 'git -cpush.followtags=false push origin HEAD')"
+q git -C "$T/clean-wt" config --unset push.followTags
 run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push origin --tags')"
 run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push --follow-tags origin HEAD')"
 run_case deny 7 Bash "$T/clean-wt" "$(sh_ 'git push origin refs/tags/v2')"

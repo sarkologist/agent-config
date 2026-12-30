@@ -29,7 +29,7 @@ under, the rules they share, and the checks that keep the setup honest.
   Other allowed actions a revert cannot undo include pushes to public repositories,
   `gh` actions such as comments, deleting or
   overwriting files outside git (`rm`, `git rm -f`, redirection), which loses uncommitted edits as
-  well as untracked files, and `git reset --merge`. 924 tests.
+  well as untracked files, and `git reset --merge`. 935 tests.
 - **`checkout-lease.sh`** keeps two agent sessions out of one checkout. A session claims a checkout
   just by editing in it; a second session is refused and sent to a git worktree. Nothing to remember,
   so nothing to forget. 84 tests.

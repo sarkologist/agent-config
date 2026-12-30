@@ -18,8 +18,8 @@
 #                           file as it stands, in the working tree and the index, is in a commit on a local
 #                           branch at the same path, in a command of a few simple forms (safe_discard).
 #                           A variable set to literal text earlier in the command (M=/path; git -C "$M" ...) is
-#                           read as if written out, in a second pass that can only add rule 5 denials
-#                           (and rule 7's, for a body file named by such a variable)
+#                           read as if written out, in a second pass that checks rules 5 and 7 as well as
+#                           destructive release uploads
 #   rule 6 outward:         git remote add/set-url; gh repo delete/rename/edit --visibility/create --public;
 #                           gh release delete/delete-asset or upload --clobber
 #   rule 7 private:         publishing a word from the user's private list to an allowlisted (public) repo:
@@ -66,7 +66,7 @@ REPOS_FILE=${GIT_POLICY_REPOS:-$HOME/.claude/hooks/git-policy.repos}
 GH=${GIT_POLICY_GH:-gh}
 GH_SECS=${GIT_POLICY_GH_SECS:-10}
 GITCMDS=0   # git and gh commands seen so far in this tool call
-VPASS=      # set in the second pass, which reads variables (rules 5 and 7 only)
+VPASS=      # set in the second pass, which reads variables (5, 7 and release clobber)
 VARS=$'\n'  # NAME=value lines, the latest first; an empty value is not known
 OTHERDIR=   # set when a command runs in a directory the parser does not follow (env -C, sudo -D)
 IMM_FILE=${GIT_POLICY_IMMUTABLE:-$HOME/.claude/hooks/git-policy.immutable}
@@ -132,7 +132,7 @@ log_denial() {
     perl -e 'alarm shift; exec @ARGV' 3 "$BASH" "$f" denial "$1" "$2" </dev/null; : ) >/dev/null 2>&1
 }
 deny() {
-  [ -n "$VPASS" ] && [ "$1" != 5 ] && [ "$1" != 7 ] && return
+  [ -n "$VPASS" ] && [ "$1" != 5 ] && [ "$1" != 7 ] && [ "$3" != clobber ] && return
   if [ -z "$DENY_N" ] || [ "$1" -lt "$DENY_N" ]; then DENY_N=$1 DENY_MSG=$2; fi
   [ "$DENY_N" = 1 ] && emit
 }
@@ -850,7 +850,12 @@ r7_gh() {
           case $ch in
             R) t=${cl:k+1}; case $t in =) emp=1 ;; '') nx=R ;; *) tg=$tg${t#=}$NL ;; esac; break ;;
             F) t=${cl:k+1}; if [ -n "$t" ]; then f=$f${t#=}$NL; else nx=F; fi; break ;;
-            b|t|n) [ $((k+1)) -eq ${#cl} ] && nx=x; break ;;
+            b|t|n)
+              # In -nTEXT or -tTITLE the flag would hide a whole word at the start.
+              if [ $((k+1)) -eq ${#cl} ]; then nx=x
+              elif [ "${NO[0]}" = release ]; then txt=$txt${cl:k+1}$NL
+              fi
+              break ;;
           esac
           k=$((k+1))
         done ;;
@@ -919,7 +924,7 @@ r7_push() {
   [ -n "$PRIV_PAT" ] || return
   [ $dflag = 1 ] && return
   if [ "$implicit_tags" = 1 ]; then
-    deny 7 "git push --tags/--follow-tags can publish tags the private list check cannot see. Push each refs/tags/<name> explicitly."
+    deny 7 "git push --tags/--follow-tags can publish tags the private list check cannot see. Name tags explicitly and use --no-follow-tags if needed."
     return
   fi
   if [ -n "$R7_GITW" ]; then
@@ -940,8 +945,8 @@ r7_push() {
   [ ${#revs[@]} -gt 0 ] || { revs=(HEAD); txt=$txt$RI_BRANCH$NL; }
   s=${rname:-origin}
   git -C "$d" remote 2>/dev/null | grep -qxF -- "$s" && rem=--remotes=$s
+  # git log peels tags to commits. Read the annotation directly as well.
   priv_hit < <({ printf '%s' "$txt"
-    # git log peels annotated tags to commits, omitting the annotation itself.
     for s in "${revs[@]}"; do
       [[ $s == -* ]] && continue
       git -C "$d" cat-file tag "$s" 2>/dev/null
@@ -1101,6 +1106,8 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 7 and release warning)
   shift
   repo_info "$d" || return
   local -a tg srcs
+  local follow tag_arg=0
+  follow=$(git -C "$d" "${follow_config[@]}" config --bool --get push.followTags 2>/dev/null)
   # git takes any unambiguous prefix of a long option (--del, --force-with-l=, --pru), so match the
   # shortest unambiguous prefix; --no-delete turns --delete back off. Words after -- are still the
   # remote and refspecs.
@@ -1119,7 +1126,9 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 7 and release warning)
         --force|--force-w*|--pru*) force=1; continue ;;
         --de|--del*) dflag=1; continue ;;
         --no-de|--no-del*) dflag=0; continue ;;
-        --ta|--tag*|--fol*) tags=1 implicit_tags=1; continue ;;
+        --ta|--tag*) implicit_tags=1; continue ;;
+        --fol*) follow=true; continue ;;
+        --no-fol*) follow=false; continue ;;
         --*) continue ;;
         -?*)
           cl=${t#-}; k=0
@@ -1135,6 +1144,11 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 7 and release warning)
       esac
     fi
     if [ $remote = 0 ]; then remote=1 rname=$t; continue; fi
+    if [ $tag_arg = 1 ]; then
+      t=refs/tags/$t; tag_arg=0
+    elif [ "$t" = tag ]; then
+      tag_arg=1; continue
+    fi
     case $t in +*) force=1 ;; esac
     case $t in :|+:) all=1; continue ;; esac  # every matching branch, the default branch among them
     src=${t#+} dst=${t#+}
@@ -1149,6 +1163,8 @@ r12_push() {  # r12_push DIR ARGS... (rules 1, 2, 5, 7 and release warning)
     case $dst in HEAD|@) dst=$RI_BRANCH ;; esac
     tg[n]=$dst; n=$((n+1))
   done
+  [ "$follow" = true ] && implicit_tags=1
+  [ $implicit_tags = 1 ] && tags=1
   # deleting: --delete as it stands after the last --delete/--no-delete, or any :dst refspec
   del=$dflag
   for ((k = 0; k < n; k++)); do [ -n "${srcs[k]}" ] || [ -z "${tg[k]}" ] || del=1; done
@@ -1512,7 +1528,7 @@ do_gh() {  # do_gh ARGS... -> rules 1, 6, 7 and release warning
           case $t in
             --) break ;;
             --clobber=false|--clobber=False|--clobber=FALSE|--clobber=0|--clobber=f|--clobber=F) ;;
-            --clobber|--clobber=*) deny 6 "gh release upload --clobber deletes the old asset before the upload succeeds. Upload under a new name." ;;
+            --clobber|--clobber=*) deny 6 "gh release upload --clobber deletes the old asset before the upload succeeds. Upload under a new name." clobber ;;
           esac
         done
       fi
@@ -1807,7 +1823,8 @@ run_fd() {  # run_fd FD LEVEL: a shell runs what FD holds, if a heredoc or here-
 }
 
 do_git() {  # do_git LEVEL ARGS-after-git...
-  local lvl=$1 gd=$CURDIR t sub
+  local lvl=$1 gd=$CURDIR t sub config
+  local -a follow_config
   shift
   GITCMDS=$((GITCMDS + 1))
   while [ $# -gt 0 ]; do
@@ -1815,7 +1832,14 @@ do_git() {  # do_git LEVEL ARGS-after-git...
     case $t in
       -C) [ $# -ge 2 ] || return; resolve "$2" "$gd"; gd=$RES; shift 2 ;;
       -C?*) resolve "${t#-C}" "$gd"; gd=$RES; shift ;;
-      -c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env) shift; [ $# -gt 0 ] && shift ;;
+      -c|-c?*)
+        if [ "$t" = -c ]; then shift; [ $# -gt 0 ] || return; config=$1; else config=${t#-c}; fi
+        # Only pass the boolean being queried to git, never arbitrary -c options.
+        case ${config%%=*} in
+          [Pp][Uu][Ss][Hh].[Ff][Oo][Ll][Ll][Oo][Ww][Tt][Aa][Gg][Ss]) follow_config=(-c "$config") ;;
+        esac
+        shift ;;
+      --git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env) shift; [ $# -gt 0 ] && shift ;;
       --*=*|-c?*) shift ;;
       -*) shift ;;
       *) break ;;
